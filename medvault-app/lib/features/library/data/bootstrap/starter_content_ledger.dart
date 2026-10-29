@@ -19,6 +19,8 @@ class StarterContentLedger {
       return <String, dynamic>{
         'knownResourceUuids': <String>[],
         'deletedResourceUuids': <String>[],
+        'knownResourceIdentities': <String, String>{},
+        'deletedResourceIdentities': <String>[],
         'installedContentVersion': null,
       };
     }
@@ -39,6 +41,14 @@ class StarterContentLedger {
       return <String, dynamic>{
         'knownResourceUuids': known.cast<String>(),
         'deletedResourceUuids': deleted.cast<String>(),
+        'knownResourceIdentities': decoded['knownResourceIdentities'] is Map
+            ? Map<String, String>.from(
+                decoded['knownResourceIdentities'] as Map)
+            : <String, String>{},
+        'deletedResourceIdentities': decoded['deletedResourceIdentities']
+                is List
+            ? List<String>.from(decoded['deletedResourceIdentities'] as List)
+            : <String>[],
         'installedContentVersion': decoded['installedContentVersion'] is int
             ? decoded['installedContentVersion'] as int
             : null,
@@ -49,6 +59,8 @@ class StarterContentLedger {
       return <String, dynamic>{
         'knownResourceUuids': <String>[],
         'deletedResourceUuids': <String>[],
+        'knownResourceIdentities': <String, String>{},
+        'deletedResourceIdentities': <String>[],
         'installedContentVersion': null,
       };
     }
@@ -63,6 +75,26 @@ class StarterContentLedger {
   int? get installedContentVersion =>
       _read()['installedContentVersion'] as int?;
 
+  /// Builds a stable identity from a lesson title and its topic UUID.
+  static String resourceIdentity({
+    required String title,
+    required String topicUuid,
+  }) {
+    final normalizedTitle = title.trim().toLowerCase().replaceAll(
+          RegExp(r'\s+'),
+          ' ',
+        );
+    return jsonEncode(<String>[topicUuid, normalizedTitle]);
+  }
+
+  Map<String, String> get knownResourceIdentities => Map<String, String>.from(
+        _read()['knownResourceIdentities'] as Map<String, String>,
+      );
+
+  Set<String> get deletedResourceIdentities => Set<String>.from(
+        _read()['deletedResourceIdentities'] as List<String>,
+      );
+
   Future<void> recordInstalledContentVersion(int version) async {
     if (version < 1) {
       throw ArgumentError.value(version, 'version', 'Must be positive.');
@@ -73,6 +105,10 @@ class StarterContentLedger {
           Set<String>.from(data['knownResourceUuids'] as List<String>),
       deletedResourceUuids:
           Set<String>.from(data['deletedResourceUuids'] as List<String>),
+      knownResourceIdentities:
+          Map<String, String>.from(data['knownResourceIdentities'] as Map),
+      deletedResourceIdentities:
+          Set<String>.from(data['deletedResourceIdentities'] as List<String>),
       installedContentVersion: version,
     );
   }
@@ -86,11 +122,41 @@ class StarterContentLedger {
       knownResourceUuids: known,
       deletedResourceUuids:
           Set<String>.from(data['deletedResourceUuids'] as List<String>),
+      knownResourceIdentities:
+          Map<String, String>.from(data['knownResourceIdentities'] as Map),
+      deletedResourceIdentities:
+          Set<String>.from(data['deletedResourceIdentities'] as List<String>),
       installedContentVersion: data['installedContentVersion'] as int?,
     );
   }
 
-  Future<bool> recordDeletionIfStarter(String uuid) async {
+  Future<void> registerBundledResourceIdentities(
+    Map<String, String> identitiesByUuid,
+  ) async {
+    final data = _read();
+    final knownUuids =
+        Set<String>.from(data['knownResourceUuids'] as List<String>)
+          ..addAll(identitiesByUuid.keys);
+    final knownIdentities =
+        Map<String, String>.from(data['knownResourceIdentities'] as Map)
+          ..addAll(identitiesByUuid);
+
+    await _write(
+      knownResourceUuids: knownUuids,
+      deletedResourceUuids:
+          Set<String>.from(data['deletedResourceUuids'] as List<String>),
+      knownResourceIdentities: knownIdentities,
+      deletedResourceIdentities:
+          Set<String>.from(data['deletedResourceIdentities'] as List<String>),
+      installedContentVersion: data['installedContentVersion'] as int?,
+    );
+  }
+
+  Future<bool> recordDeletionIfStarter(
+    String uuid, {
+    String? title,
+    String? topicUuid,
+  }) async {
     final data = _read();
     final known = Set<String>.from(data['knownResourceUuids'] as List<String>);
     if (!known.contains(uuid)) return false;
@@ -98,10 +164,25 @@ class StarterContentLedger {
     final deleted =
         Set<String>.from(data['deletedResourceUuids'] as List<String>)
           ..add(uuid);
+    final knownIdentities =
+        Map<String, String>.from(data['knownResourceIdentities'] as Map);
+    final deletedIdentities =
+        Set<String>.from(data['deletedResourceIdentities'] as List<String>);
+
+    final identity = knownIdentities[uuid] ??
+        (title != null && topicUuid != null
+            ? resourceIdentity(title: title, topicUuid: topicUuid)
+            : null);
+    if (identity != null) {
+      knownIdentities[uuid] = identity;
+      deletedIdentities.add(identity);
+    }
 
     await _write(
       knownResourceUuids: known,
       deletedResourceUuids: deleted,
+      knownResourceIdentities: knownIdentities,
+      deletedResourceIdentities: deletedIdentities,
       installedContentVersion: data['installedContentVersion'] as int?,
     );
     return true;
@@ -110,6 +191,8 @@ class StarterContentLedger {
   Future<void> _write({
     required Set<String> knownResourceUuids,
     required Set<String> deletedResourceUuids,
+    required Map<String, String> knownResourceIdentities,
+    required Set<String> deletedResourceIdentities,
     int? installedContentVersion,
   }) async {
     await _preferences.setString(
@@ -117,6 +200,8 @@ class StarterContentLedger {
       jsonEncode(<String, dynamic>{
         'knownResourceUuids': knownResourceUuids.toList()..sort(),
         'deletedResourceUuids': deletedResourceUuids.toList()..sort(),
+        'knownResourceIdentities': knownResourceIdentities,
+        'deletedResourceIdentities': deletedResourceIdentities.toList()..sort(),
         if (installedContentVersion != null)
           'installedContentVersion': installedContentVersion,
       }),

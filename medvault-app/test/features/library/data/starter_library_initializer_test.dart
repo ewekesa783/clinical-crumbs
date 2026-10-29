@@ -23,6 +23,20 @@ import 'package:medvault_app/features/library/data/models/note_model.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_model.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _FailOnPdfRestoreStorage extends LearningResourceFileStorage {
+  _FailOnPdfRestoreStorage({
+    required super.documentsDirectoryProvider,
+  });
+
+  @override
+  Future<String> restorePdf({
+    required String uuid,
+    required List<int> bytes,
+  }) async {
+    throw StateError('Injected PDF restore failure for rollback test.');
+  }
+}
+
 void main() {
   late Isar isar;
   late Directory tempDir;
@@ -233,6 +247,7 @@ void main() {
     int contentVersion = 2,
     String lessonHeading = 'HTML lesson test',
     List<int>? lessonPackageBytes,
+    String? lessonUuid,
   }) {
     final decoded = ZipDecoder().decodeBytes(
       buildVersionedArchive(contentVersion: contentVersion),
@@ -246,8 +261,9 @@ void main() {
       utf8.decode(files['resources/metadata.json']!.content as List<int>),
     ) as List<dynamic>;
     final resource = metadata.first as Map<String, dynamic>;
-    final uuid = resource['uuid'] as String;
+    final originalUuid = resource['uuid'] as String;
     final oldPath = resource['archivePath'] as String;
+    final uuid = lessonUuid ?? originalUuid;
     final htmlPath = 'resources/html_lessons/$uuid.zip';
 
     late final Uint8List htmlBytes;
@@ -263,6 +279,7 @@ void main() {
       htmlBytes = Uint8List.fromList(ZipEncoder().encode(lessonArchive));
     }
 
+    resource['uuid'] = uuid;
     resource['archivePath'] = htmlPath;
     resource['originalFileName'] = 'test-lesson.zip';
     resource['fileSizeBytes'] = htmlBytes.length;
@@ -272,8 +289,9 @@ void main() {
     ) as Map<String, dynamic>;
     final manifestResources = manifest['resources'] as List<dynamic>;
     final manifestEntry = manifestResources.firstWhere(
-      (entry) => (entry as Map<String, dynamic>)['uuid'] == uuid,
+      (entry) => (entry as Map<String, dynamic>)['uuid'] == originalUuid,
     ) as Map<String, dynamic>;
+    manifestEntry['uuid'] = uuid;
     manifestEntry['archivePath'] = htmlPath;
     manifestEntry['fileSizeBytes'] = htmlBytes.length;
     manifestEntry['sha256'] = sha256.convert(htmlBytes).toString();
@@ -423,7 +441,7 @@ void main() {
         expect(await isar.learningResourceModels.count(), greaterThan(0));
         expect(
           StarterContentLedger(preferences).installedContentVersion,
-          1,
+          5,
         );
       } finally {
         service.close();
@@ -827,12 +845,134 @@ void main() {
     expect(StarterContentLedger(preferences).installedContentVersion, 3);
   });
 
+  test('replaces a managed HTML lesson when the published UUID changes',
+      () async {
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchiveWithHtmlLesson(
+          contentVersion: 2,
+          lessonHeading: 'Original lesson',
+        ),
+      ),
+      isTrue,
+    );
+
+    final original =
+        (await isar.learningResourceModels.where().findAll()).firstWhere(
+      (resource) => resource.originalFileName == 'test-lesson.zip',
+    );
+    final originalId = original.id;
+    final originalUuid = original.uuid;
+    final originalTitle = original.title;
+    final originalTopicUuid = original.topicUuid;
+    final originalPath = original.relativeFilePath;
+    final oldPackage = await storage.resolveHtmlLessonPackage(originalPath);
+    expect(await oldPackage.exists(), isTrue);
+    expect(await isar.learningResourceModels.count(), 47);
+
+    const publishedUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    expect(publishedUuid, isNot(originalUuid));
+
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchiveWithHtmlLesson(
+          contentVersion: 3,
+          lessonHeading: 'Revised lesson under new UUID',
+          lessonUuid: publishedUuid,
+        ),
+      ),
+      isTrue,
+    );
+
+    final updated = await isar.learningResourceModels
+        .filter()
+        .uuidEqualTo(originalUuid)
+        .findFirst();
+    expect(updated, isNotNull);
+    expect(updated!.id, originalId);
+    expect(updated.uuid, originalUuid);
+    expect(updated.title, originalTitle);
+    expect(updated.topicUuid, originalTopicUuid);
+    expect(updated.relativeFilePath, isNot(originalPath));
+    expect(await isar.learningResourceModels.count(), 47);
+    expect(
+      await isar.learningResourceModels
+          .filter()
+          .uuidEqualTo(publishedUuid)
+          .findFirst(),
+      isNull,
+    );
+
+    final newPackage =
+        await storage.resolveHtmlLessonPackage(updated.relativeFilePath);
+    expect(await newPackage.exists(), isTrue);
+    expect(await oldPackage.exists(), isFalse);
+
+    final lessonArchive =
+        ZipDecoder().decodeBytes(await newPackage.readAsBytes());
+    final index = lessonArchive.files.firstWhere(
+      (file) => file.isFile && file.name == 'index.html',
+    );
+    expect(
+      utf8.decode(index.content as List<int>),
+      contains('Revised lesson under new UUID'),
+    );
+
+    final ledger = StarterContentLedger(preferences);
+    final identity = StarterContentLedger.resourceIdentity(
+      title: originalTitle,
+      topicUuid: originalTopicUuid,
+    );
+    expect(ledger.knownResourceIdentities[originalUuid], identity);
+    expect(ledger.knownResourceIdentities[publishedUuid], identity);
+    expect(ledger.installedContentVersion, 3);
+  });
+
+  test('rolls back files when a later resource installation fails', () async {
+    storage = _FailOnPdfRestoreStorage(
+      documentsDirectoryProvider: () async => tempDir,
+    );
+    initializer = StarterLibraryInitializer(
+      isar: isar,
+      fileStorage: storage,
+      preferences: preferences,
+      createSyncMetadata: () => SyncMetadata(
+        remoteId: null,
+        lastModifiedLocal: DateTime.utc(2026, 1, 1),
+        lastSyncedAt: null,
+        isDirty: true,
+        isDeleted: false,
+        deviceId: 'starter-initializer-test',
+        syncRevision: 1,
+      ),
+      now: () => DateTime.utc(2026, 1, 1),
+      assetLoader: () async => bundledArchiveBytes,
+    );
+
+    final archive = buildVersionedArchiveWithHtmlLesson(
+      contentVersion: 2,
+      lessonHeading: 'Rollback test lesson',
+    );
+
+    expect(await initializer.updateContentFromArchive(archive), isFalse);
+    expect(await isar.learningResourceModels.count(), 0);
+    expect(await isar.taxonomyNodeModels.count(), 0);
+    expect(StarterContentLedger(preferences).installedContentVersion, isNull);
+
+    final htmlDirectory = Directory(
+      '${tempDir.path}/learning_resources/html_lessons',
+    );
+    if (await htmlDirectory.exists()) {
+      expect(await htmlDirectory.list().toList(), isEmpty);
+    }
+  });
+
   test('installs a versioned archive through the archive-based entry point',
       () async {
     final archive = buildVersionedArchive();
 
     expect(await initializer.updateContentFromArchive(archive), isTrue);
-    expect(await isar.learningResourceModels.count(), 43);
+    expect(await isar.learningResourceModels.count(), 47);
     expect(await isar.taxonomyNodeModels.count(), 399);
 
     final ledger = StarterContentLedger(preferences);
@@ -871,7 +1011,7 @@ void main() {
     final archive = buildVersionedArchive();
 
     expect(await initializer.updateContentFromArchive(archive), isTrue);
-    expect(await isar.learningResourceModels.count(), 43);
+    expect(await isar.learningResourceModels.count(), 47);
     expect(await isar.taxonomyNodeModels.count(), 399);
   });
 
@@ -1153,6 +1293,83 @@ void main() {
       isFalse,
     );
     expect(ledger.deletedResourceUuids, contains(resource.uuid));
+  });
+
+  test('does not restore a deleted HTML lesson when its published UUID changes',
+      () async {
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchiveWithHtmlLesson(
+          contentVersion: 2,
+          lessonHeading: 'Original lesson',
+        ),
+      ),
+      isTrue,
+    );
+
+    final resource =
+        (await isar.learningResourceModels.where().findAll()).firstWhere(
+      (item) => item.originalFileName == 'test-lesson.zip',
+    );
+    final originalUuid = resource.uuid;
+    final originalTitle = resource.title;
+    final originalTopicUuid = resource.topicUuid;
+    final originalPath = resource.relativeFilePath;
+    final identity = StarterContentLedger.resourceIdentity(
+      title: originalTitle,
+      topicUuid: originalTopicUuid,
+    );
+    final ledger = StarterContentLedger(preferences);
+
+    expect(
+      await ledger.recordDeletionIfStarter(
+        originalUuid,
+        title: originalTitle,
+        topicUuid: originalTopicUuid,
+      ),
+      isTrue,
+    );
+    await storage.deleteHtmlLessonPackage(originalPath);
+    await isar.writeTxn(() async {
+      await isar.learningResourceModels.delete(resource.id);
+    });
+
+    expect(await isar.learningResourceModels.count(), 46);
+
+    const republishedUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchiveWithHtmlLesson(
+          contentVersion: 3,
+          lessonHeading: 'Republished lesson',
+          lessonUuid: republishedUuid,
+        ),
+      ),
+      isTrue,
+    );
+
+    final remaining = await isar.learningResourceModels.where().findAll();
+    expect(remaining, hasLength(46));
+    expect(remaining.any((item) => item.uuid == originalUuid), isFalse);
+    expect(remaining.any((item) => item.uuid == republishedUuid), isFalse);
+    expect(
+      remaining.any(
+        (item) =>
+            StarterContentLedger.resourceIdentity(
+              title: item.title,
+              topicUuid: item.topicUuid,
+            ) ==
+            identity,
+      ),
+      isFalse,
+    );
+    expect(
+      await File('${tempDir.path}/$originalPath').exists(),
+      isFalse,
+    );
+    expect(ledger.deletedResourceUuids, contains(originalUuid));
+    expect(ledger.deletedResourceIdentities, contains(identity));
+    expect(ledger.installedContentVersion, 3);
   });
 
   test('does not restore the starter library a second time', () async {

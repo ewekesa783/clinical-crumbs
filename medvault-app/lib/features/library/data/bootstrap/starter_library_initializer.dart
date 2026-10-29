@@ -155,6 +155,20 @@ class StarterLibraryInitializer {
       await StarterContentLedger(_preferences).registerBundledResources(
         backup.resources.map((resource) => resource.uuid),
       );
+      await StarterContentLedger(_preferences)
+          .registerBundledResourceIdentities(
+        Map<String, String>.fromEntries(
+          backup.resources.map(
+            (resource) => MapEntry(
+              resource.uuid,
+              StarterContentLedger.resourceIdentity(
+                title: resource.model.title,
+                topicUuid: resource.topicUuid,
+              ),
+            ),
+          ),
+        ),
+      );
     } catch (_) {
       // Do not undo a completed installation if the ledger write fails.
     }
@@ -222,6 +236,7 @@ class StarterLibraryInitializer {
     // UUIDs must not become trusted until the update has been accepted.
     final knownResourceUuids = ledger.knownResourceUuids;
     final deletedUuids = ledger.deletedResourceUuids;
+    final deletedResourceIdentities = ledger.deletedResourceIdentities;
     final installedContentVersion = ledger.installedContentVersion;
     if (backup.contentVersion != null &&
         installedContentVersion != null &&
@@ -260,17 +275,51 @@ class StarterLibraryInitializer {
     final toReplace =
         <({_ValidatedResource incoming, LearningResourceModel existing})>[];
     final candidates = <_ValidatedResource>[];
+    final matchedExistingUuids = <String>{};
+
     for (final resource in backup.resources) {
-      if (deletedUuids.contains(resource.uuid)) continue;
+      final identity = StarterContentLedger.resourceIdentity(
+        title: resource.model.title,
+        topicUuid: resource.topicUuid,
+      );
+      if (deletedUuids.contains(resource.uuid) ||
+          deletedResourceIdentities.contains(identity)) {
+        continue;
+      }
 
       final existing = existingResourcesByUuid[resource.uuid];
-      if (existing == null) {
-        candidates.add(resource);
-      } else if (knownResourceUuids.contains(resource.uuid)) {
-        toReplace.add((incoming: resource, existing: existing));
+      if (existing != null) {
+        if (knownResourceUuids.contains(resource.uuid)) {
+          toReplace.add((incoming: resource, existing: existing));
+          matchedExistingUuids.add(existing.uuid);
+        }
+        // Never claim an existing local resource by UUID alone.
+        continue;
       }
-      // Existing resources without prior ledger ownership are deliberately
-      // left untouched, even when the incoming archive has the same UUID.
+
+      final nameMatches = existingResources
+          .where(
+            (candidate) =>
+                knownResourceUuids.contains(candidate.uuid) &&
+                !matchedExistingUuids.contains(candidate.uuid) &&
+                StarterContentLedger.resourceIdentity(
+                      title: candidate.title,
+                      topicUuid: candidate.topicUuid,
+                    ) ==
+                    identity,
+          )
+          .toList();
+
+      if (nameMatches.length > 1) {
+        return false;
+      }
+      if (nameMatches.length == 1) {
+        final match = nameMatches.single;
+        toReplace.add((incoming: resource, existing: match));
+        matchedExistingUuids.add(match.uuid);
+      } else {
+        candidates.add(resource);
+      }
     }
 
     // Never overwrite an orphaned PDF whose database record is missing.
@@ -436,15 +485,29 @@ class StarterLibraryInitializer {
     }
 
     try {
-      // Claim only resources actually installed by this update or
-      // replaced under ownership already established by an earlier release.
-      // Matching UUIDs alone must never claim an existing local resource.
-      await ledger.registerBundledResources(
-        <String>{
-          ...toInstall.map((resource) => resource.uuid),
-          ...toReplace.map((replacement) => replacement.incoming.uuid),
-        }.where((uuid) => !deletedUuids.contains(uuid)),
-      );
+      // Register only resources installed or replaced under established
+      // starter ownership. Keep local UUIDs stable when published UUIDs change.
+      final identitiesByUuid = <String, String>{};
+      for (final resource in toInstall) {
+        if (deletedUuids.contains(resource.uuid)) continue;
+        identitiesByUuid[resource.uuid] = StarterContentLedger.resourceIdentity(
+          title: resource.model.title,
+          topicUuid: resource.topicUuid,
+        );
+      }
+      for (final replacement in toReplace) {
+        final incoming = replacement.incoming;
+        final identity = StarterContentLedger.resourceIdentity(
+          title: incoming.model.title,
+          topicUuid: incoming.topicUuid,
+        );
+        identitiesByUuid[replacement.existing.uuid] = identity;
+        if (!deletedUuids.contains(incoming.uuid)) {
+          identitiesByUuid[incoming.uuid] = identity;
+        }
+      }
+
+      await ledger.registerBundledResourceIdentities(identitiesByUuid);
     } catch (_) {
       // Content is installed; do not undo it if ledger persistence fails.
     }

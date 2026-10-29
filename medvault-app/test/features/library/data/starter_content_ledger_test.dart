@@ -64,8 +64,7 @@ void main() {
 
   test('reads legacy ledger without an installed version', () async {
     SharedPreferences.setMockInitialValues({
-      StarterContentLedger.storageKey:
-          '{"knownResourceUuids":["starter-a"],'
+      StarterContentLedger.storageKey: '{"knownResourceUuids":["starter-a"],'
           '"deletedResourceUuids":["starter-a"]}',
     });
     preferences = await SharedPreferences.getInstance();
@@ -78,6 +77,81 @@ void main() {
     await ledger.registerBundledResources(['starter-b']);
     expect(ledger.installedContentVersion, isNull);
     expect(ledger.deletedResourceUuids, {'starter-a'});
+  });
+
+  test('normalizes title and includes topic in resource identity', () {
+    expect(
+      StarterContentLedger.resourceIdentity(
+        title: '  Parkinson’s   Disease ',
+        topicUuid: 'neurology-topic',
+      ),
+      StarterContentLedger.resourceIdentity(
+        title: 'parkinson’s disease',
+        topicUuid: 'neurology-topic',
+      ),
+    );
+    expect(
+      StarterContentLedger.resourceIdentity(
+        title: 'parkinson’s disease',
+        topicUuid: 'cardiology-topic',
+      ),
+      isNot(
+        StarterContentLedger.resourceIdentity(
+          title: 'parkinson’s disease',
+          topicUuid: 'neurology-topic',
+        ),
+      ),
+    );
+  });
+
+  test('registers and persists UUID-to-identity mappings', () async {
+    final identity = StarterContentLedger.resourceIdentity(
+      title: 'Asthma',
+      topicUuid: 'respiratory-topic',
+    );
+
+    await ledger.registerBundledResourceIdentities({
+      'published-uuid': identity,
+      'local-uuid': identity,
+    });
+
+    final reopened = StarterContentLedger(preferences);
+    expect(
+      reopened.knownResourceIdentities,
+      {'published-uuid': identity, 'local-uuid': identity},
+    );
+    expect(
+      reopened.knownResourceUuids,
+      containsAll(['published-uuid', 'local-uuid']),
+    );
+  });
+
+  test('preserves deleted identities when later identities are registered',
+      () async {
+    final identity = StarterContentLedger.resourceIdentity(
+      title: 'Asthma',
+      topicUuid: 'respiratory-topic',
+    );
+    await ledger.registerBundledResourceIdentities({'old-uuid': identity});
+    await ledger.recordDeletionIfStarter(
+      'old-uuid',
+      title: 'Asthma',
+      topicUuid: 'respiratory-topic',
+    );
+
+    await ledger.registerBundledResourceIdentities({
+      'new-uuid': identity,
+      'another-uuid': StarterContentLedger.resourceIdentity(
+        title: 'Pneumonia',
+        topicUuid: 'respiratory-topic',
+      ),
+    });
+
+    final reopened = StarterContentLedger(preferences);
+    expect(reopened.deletedResourceIdentities, contains(identity));
+    expect(reopened.deletedResourceUuids, contains('old-uuid'));
+    expect(reopened.knownResourceIdentities['new-uuid'], identity);
+    expect(reopened.installedContentVersion, isNull);
   });
 
   test('persists ledger across instances', () async {

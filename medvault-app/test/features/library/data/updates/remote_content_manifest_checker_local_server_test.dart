@@ -16,13 +16,13 @@ void main() {
           installedContentVersion: null,
         );
 
-        expect(result.remoteContentVersion, 1);
+        expect(result.remoteContentVersion, 5);
         expect(result.updateAvailable, isTrue);
-        expect(result.taxonomyCount, 380);
-        expect(result.resourceCount, 12);
+        expect(result.taxonomyCount, 399);
+        expect(result.resourceCount, 47);
         expect(
           result.sourcePackUuid,
-          '651ccab1-e94e-416a-b8c4-59c6b0b75171',
+          'e7d690d2-2bbf-46da-84fa-fb368f24552d',
         );
       } finally {
         checker.close();

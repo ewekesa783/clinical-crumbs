@@ -276,7 +276,11 @@ Future<void> _deleteUserCreatedTopic(
     for (final resource in resources.where(
       (resource) => topicUuids.contains(resource.topicUuid),
     )) {
-      await ledger.recordDeletionIfStarter(resource.uuid);
+      await ledger.recordDeletionIfStarter(
+        resource.uuid,
+        title: resource.title,
+        topicUuid: resource.topicUuid,
+      );
       await libraryService.unbookmarkPdf(resource.uuid);
       await libraryService.removeHistoryEntry(resource.uuid);
       if (resource.format == LearningResourceFormat.htmlLesson) {
@@ -1265,8 +1269,11 @@ class _LearningResourceCard extends ConsumerWidget {
           await ref.read(learningResourceRepositoryProvider.future);
 
       final preferences = await SharedPreferences.getInstance();
-      await StarterContentLedger(preferences)
-          .recordDeletionIfStarter(resource.uuid);
+      await StarterContentLedger(preferences).recordDeletionIfStarter(
+        resource.uuid,
+        title: resource.title,
+        topicUuid: resource.topicUuid,
+      );
 
       if (resource.format == LearningResourceFormat.htmlLesson) {
         await storage.deleteHtmlLessonPackage(resource.relativeFilePath);

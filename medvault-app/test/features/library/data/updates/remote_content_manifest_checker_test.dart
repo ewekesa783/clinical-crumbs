@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:medvault_app/features/library/data/updates/content_version.dart';
 import 'package:medvault_app/features/library/data/updates/remote_content_manifest_checker.dart';
 
 void main() {
@@ -14,7 +15,7 @@ void main() {
 
   Map<String, dynamic> manifest({
     int schemaVersion = 1,
-    int contentVersion = 2,
+    Object contentVersion = 2,
     List<dynamic>? taxonomy,
     List<dynamic>? resources,
   }) =>
@@ -57,12 +58,12 @@ void main() {
 
       final result = await checker.check(
         manifestUri: Uri.parse(uri),
-        installedContentVersion: 1,
+        installedContentVersion: const ContentVersion(1, 0),
       );
 
       expect(result.updateAvailable, isTrue);
-      expect(result.remoteContentVersion, 2);
-      expect(result.installedContentVersion, 1);
+      expect(result.remoteContentVersion, const ContentVersion(2, 0));
+      expect(result.installedContentVersion, const ContentVersion(1, 0));
       expect(result.taxonomyCount, 1);
       expect(result.resourceCount, 1);
       expect(result.sourcePackUuid, sourcePackUuid);
@@ -76,7 +77,7 @@ void main() {
 
       final result = await checker.check(
         manifestUri: Uri.parse(uri),
-        installedContentVersion: 2,
+        installedContentVersion: const ContentVersion(2, 0),
       );
 
       expect(result.updateAvailable, isFalse);
@@ -89,10 +90,38 @@ void main() {
 
       final result = await checker.check(
         manifestUri: Uri.parse(uri),
-        installedContentVersion: 2,
+        installedContentVersion: const ContentVersion(2, 0),
       );
 
       expect(result.updateAvailable, isFalse);
+    });
+
+    test('recognises a minor content release', () async {
+      final checker = checkerWith(
+        http.Response(jsonEncode(manifest(contentVersion: '7.1')), 200),
+      );
+
+      final result = await checker.check(
+        manifestUri: Uri.parse(uri),
+        installedContentVersion: const ContentVersion(7, 0),
+      );
+
+      expect(result.updateAvailable, isTrue);
+      expect(result.remoteContentVersion, const ContentVersion(7, 1));
+    });
+
+    test('compares minor versions numerically, not lexically', () async {
+      final checker = checkerWith(
+        http.Response(jsonEncode(manifest(contentVersion: '7.10')), 200),
+      );
+
+      final result = await checker.check(
+        manifestUri: Uri.parse(uri),
+        installedContentVersion: const ContentVersion(7, 9),
+      );
+
+      expect(result.updateAvailable, isTrue);
+      expect(result.remoteContentVersion, const ContentVersion(7, 10));
     });
 
     test('unknown installed version offers an update', () async {
@@ -119,7 +148,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -131,7 +160,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -155,7 +184,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -180,7 +209,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -209,7 +238,7 @@ void main() {
 
       final result = await checker.check(
         manifestUri: Uri.parse(uri),
-        installedContentVersion: 1,
+        installedContentVersion: const ContentVersion(1, 0),
       );
 
       expect(result.resourceCount, 1);
@@ -242,7 +271,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -274,7 +303,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -305,7 +334,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -317,7 +346,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse(uri),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );
@@ -329,7 +358,7 @@ void main() {
       expect(
         () => checker.check(
           manifestUri: Uri.parse('file:///tmp/content-manifest.json'),
-          installedContentVersion: 1,
+          installedContentVersion: const ContentVersion(1, 0),
         ),
         throwsA(isA<RemoteContentManifestException>()),
       );

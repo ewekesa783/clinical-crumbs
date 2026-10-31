@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../bootstrap/starter_content_ledger.dart';
 import '../bootstrap/starter_library_initializer.dart';
+import 'content_version.dart';
 import 'remote_content_manifest_checker.dart';
 
 /// Downloads and explicitly applies a verified published content release.
@@ -14,7 +15,7 @@ import 'remote_content_manifest_checker.dart';
 /// A release descriptor contains:
 /// {
 ///   "schemaVersion": 1,
-///   "contentVersion": 1,
+///   "contentVersion": "1.0",
 ///   "archiveUrl": "https://example.org/content.zip",
 ///   "archiveSha256": "<64 hexadecimal characters>",
 ///   "manifest": { ...content-manifest.json... }
@@ -62,8 +63,8 @@ class RemoteContentReleaseDownloader {
       final archiveSha256 = descriptor['archiveSha256'];
       final manifest = descriptor['manifest'];
 
-      if (contentVersion is! int ||
-          contentVersion < 1 ||
+      final parsedContentVersion = ContentVersion.tryParse(contentVersion);
+      if (parsedContentVersion == null ||
           archiveUrl is! String ||
           archiveSha256 is! String ||
           !_isSha256(archiveSha256) ||
@@ -72,11 +73,13 @@ class RemoteContentReleaseDownloader {
       }
 
       RemoteContentManifestChecker.validateManifest(manifest);
-      if (manifest['contentVersion'] != contentVersion) return false;
+      final manifestContentVersion =
+          ContentVersion.tryParse(manifest['contentVersion']);
+      if (manifestContentVersion != parsedContentVersion) return false;
 
       final installedVersion =
           StarterContentLedger(_preferences).installedContentVersion;
-      if (installedVersion != null && contentVersion <= installedVersion) {
+      if (installedVersion != null && parsedContentVersion <= installedVersion) {
         return false;
       }
 

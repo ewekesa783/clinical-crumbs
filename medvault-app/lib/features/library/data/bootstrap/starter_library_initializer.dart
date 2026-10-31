@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'starter_content_ledger.dart';
+import '../updates/content_version.dart';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -276,14 +277,29 @@ class StarterLibraryInitializer {
         <({_ValidatedResource incoming, LearningResourceModel existing})>[];
     final candidates = <_ValidatedResource>[];
     final matchedExistingUuids = <String>{};
+    final incomingTitleCounts = <String, int>{};
+    for (final resource in backup.resources) {
+      final titleIdentity = StarterContentLedger.resourceTitleIdentity(
+        title: resource.model.title,
+      );
+      incomingTitleCounts.update(
+        titleIdentity,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
 
     for (final resource in backup.resources) {
       final identity = StarterContentLedger.resourceIdentity(
         title: resource.model.title,
         topicUuid: resource.topicUuid,
       );
+      final titleIdentity = StarterContentLedger.resourceTitleIdentity(
+        title: resource.model.title,
+      );
       if (deletedUuids.contains(resource.uuid) ||
-          deletedResourceIdentities.contains(identity)) {
+          deletedResourceIdentities.contains(identity) ||
+          deletedResourceIdentities.contains(titleIdentity)) {
         continue;
       }
 
@@ -297,7 +313,7 @@ class StarterLibraryInitializer {
         continue;
       }
 
-      final nameMatches = existingResources
+      var nameMatches = existingResources
           .where(
             (candidate) =>
                 knownResourceUuids.contains(candidate.uuid) &&
@@ -309,6 +325,32 @@ class StarterLibraryInitializer {
                     identity,
           )
           .toList();
+
+      if (nameMatches.isEmpty) {
+        final titleMatches = existingResources
+            .where(
+              (candidate) =>
+                  knownResourceUuids.contains(candidate.uuid) &&
+                  !matchedExistingUuids.contains(candidate.uuid) &&
+                  StarterContentLedger.resourceTitleIdentity(
+                        title: candidate.title,
+                      ) ==
+                      titleIdentity,
+            )
+            .toList();
+
+        if (titleMatches.length > 1) {
+          return false;
+        }
+        if (titleMatches.length == 1) {
+          if ((incomingTitleCounts[titleIdentity] ?? 0) != 1) {
+            // The incoming release has ambiguous titles. Do not guess which
+            // existing resource should be replaced.
+            return false;
+          }
+          nameMatches = titleMatches;
+        }
+      }
 
       if (nameMatches.length > 1) {
         return false;
@@ -681,7 +723,7 @@ class StarterLibraryInitializer {
     return value;
   }
 
-  int _validateContentManifest({
+  ContentVersion _validateContentManifest({
     required Map<String, ArchiveFile> files,
     required Map<String, dynamic> packJson,
     required String packUuid,
@@ -699,9 +741,9 @@ class StarterLibraryInitializer {
 
     final schemaVersion = manifest['schemaVersion'];
     final contentVersion = manifest['contentVersion'];
+    final parsedContentVersion = ContentVersion.tryParse(contentVersion);
     if (schemaVersion != 1 ||
-        contentVersion is! int ||
-        contentVersion < 1 ||
+        parsedContentVersion == null ||
         manifest['sourcePackUuid'] != packUuid ||
         manifest['sourcePackVersion'] != packVersion) {
       throw const FormatException('Invalid content manifest version or pack.');
@@ -805,7 +847,7 @@ class StarterLibraryInitializer {
       }
     }
 
-    return contentVersion;
+    return parsedContentVersion;
   }
 
   _ValidatedBackup _validateArchive(Uint8List bytes) {
@@ -955,7 +997,7 @@ class StarterLibraryInitializer {
       );
     }
 
-    int? contentVersion;
+    ContentVersion? contentVersion;
     if (files.containsKey('content-manifest.json')) {
       contentVersion = _validateContentManifest(
         files: files,
@@ -1013,7 +1055,7 @@ class _ValidatedBackup {
   final List<_ValidatedResource> resources;
   final String packUuid;
   final int packVersion;
-  final int? contentVersion;
+  final ContentVersion? contentVersion;
   final Map<String, dynamic>? contentManifest;
 }
 

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medvault_app/features/library/data/updates/content_version.dart';
 import 'package:medvault_app/features/library/data/updates/remote_content_manifest_checker.dart';
 
 void main() {
@@ -16,7 +17,7 @@ void main() {
           installedContentVersion: null,
         );
 
-        expect(result.remoteContentVersion, 5);
+        expect(result.remoteContentVersion, const ContentVersion(5, 0));
         expect(result.updateAvailable, isTrue);
         expect(result.taxonomyCount, 399);
         expect(result.resourceCount, 47);

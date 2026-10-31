@@ -22,7 +22,9 @@ def run_script(script, *args):
     )
 
 
-def resource(uuid, checksum, title="Example PDF"):
+def resource(uuid, checksum, title=None):
+    if title is None:
+        title = f"Example PDF {uuid}"
     return {
         "uuid": uuid,
         "topicUuid": "topic-1",
@@ -64,7 +66,7 @@ class ContentManifestTests(unittest.TestCase):
             "old.json",
             manifest(1, [
                 resource("same", "aaa"),
-                resource("change", "bbb", "Old title"),
+                resource("change", "bbb", "Changed PDF"),
                 resource("retire", "ccc"),
             ]),
         )
@@ -72,7 +74,7 @@ class ContentManifestTests(unittest.TestCase):
             "new.json",
             manifest(2, [
                 resource("same", "aaa"),
-                resource("change", "ddd", "New title"),
+                resource("change", "ddd", "Changed PDF"),
                 resource("add", "eee"),
             ]),
         )
@@ -102,14 +104,14 @@ class ContentManifestTests(unittest.TestCase):
         old = self.write_json(
             "old.json",
             manifest(1, [
-                resource("change", "old-checksum", "Old title"),
+                resource("change", "old-checksum", "Changed PDF"),
                 resource("retire", "retired-checksum", "Retired PDF"),
             ]),
         )
         new = self.write_json(
             "new.json",
             manifest(2, [
-                resource("change", "new-checksum", "New title"),
+                resource("change", "new-checksum", "Changed PDF"),
                 resource("add", "added-checksum", "Added PDF"),
             ]),
         )
@@ -130,8 +132,7 @@ class ContentManifestTests(unittest.TestCase):
         self.assertIn("does not authorize deleting existing local content", review)
         self.assertIn("Added PDF", review)
         self.assertIn("Retired PDF", review)
-        self.assertIn("Old title", review)
-        self.assertIn("New title", review)
+        self.assertIn("Changed PDF", review)
         self.assertIn("old-checksum", review)
         self.assertIn("new-checksum", review)
 
@@ -176,6 +177,41 @@ class ContentManifestTests(unittest.TestCase):
         result = run_script(COMPARE_SCRIPT, old, new)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must be greater", result.stderr)
+
+    def test_resource_uuid_change_with_same_title_is_not_addition_and_retirement(self):
+        old = self.write_json(
+            "old.json",
+            manifest(1, [resource("old-uuid", "same-content", "Meningitis")]),
+        )
+        new = self.write_json(
+            "new.json",
+            manifest(2, [resource("new-uuid", "same-content", "Meningitis")]),
+        )
+
+        result = run_script(COMPARE_SCRIPT, old, new)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(
+            report["summary"]["resources"],
+            {"added": 0, "changed": 1, "unchanged": 0, "retired": 0},
+        )
+        change = report["resources"]["changed"][0]
+        self.assertEqual(change["old"]["uuid"], "old-uuid")
+        self.assertEqual(change["new"]["uuid"], "new-uuid")
+
+    def test_resource_comparison_rejects_duplicate_normalized_titles(self):
+        old = self.write_json(
+            "old.json",
+            manifest(1, [
+                resource("old-1", "aaa", "Meningitis"),
+                resource("old-2", "bbb", " meningitis "),
+            ]),
+        )
+        new = self.write_json("new.json", manifest(2, []))
+
+        result = run_script(COMPARE_SCRIPT, old, new)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Duplicate normalized resource title", result.stderr)
 
     def test_compare_rejects_duplicate_uuids(self):
         old = self.write_json(
@@ -252,6 +288,80 @@ class ContentManifestTests(unittest.TestCase):
                 by_uuid["lesson-1"]["archivePath"],
                 "resources/html_lessons/lesson-1.zip",
             )
+
+    def test_compare_orders_minor_versions_numerically(self):
+        old = self.write_json("old.json", manifest("7.9", []))
+        new = self.write_json("new.json", manifest("7.10", []))
+
+        result = run_script(COMPARE_SCRIPT, old, new)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        report = json.loads(result.stdout)
+        self.assertEqual(report["oldContentVersion"], "7.9")
+        self.assertEqual(report["newContentVersion"], "7.10")
+
+    def test_compare_accepts_legacy_integer_against_minor_version(self):
+        old = self.write_json("old.json", manifest(7, []))
+        new = self.write_json("new.json", manifest("7.1", []))
+
+        result = run_script(COMPARE_SCRIPT, old, new)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_compare_rejects_invalid_version_string(self):
+        old = self.write_json("old.json", manifest(7, []))
+        new = self.write_json("new.json", manifest("seven.one", []))
+
+        result = run_script(COMPARE_SCRIPT, old, new)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Invalid contentVersion", result.stderr)
+
+    def test_builder_writes_minor_version_as_string(self):
+        source = self.root / "source-minor.zip"
+        output = self.root / "candidate-minor.zip"
+
+        pack = {
+            "manifest": {"packUuid": "pack-1", "version": 1},
+            "taxonomyNodes": [{"uuid": "topic-1", "title": "Example"}],
+            "notes": [],
+            "citations": [],
+        }
+        metadata = [{
+            "uuid": "pdf-1",
+            "topicUuid": "topic-1",
+            "title": "Example PDF",
+            "format": "pdf",
+            "archivePath": "resources/pdfs/pdf-1.pdf",
+        }]
+
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("curriculum-pack.json", json.dumps(pack))
+            archive.writestr("resources/metadata.json", json.dumps(metadata))
+            archive.writestr("resources/pdfs/pdf-1.pdf", b"%PDF-test")
+
+        result = run_script(
+            BUILD_SCRIPT, source, output, "--content-version", "7.1"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        with zipfile.ZipFile(output) as archive:
+            generated = json.loads(archive.read("content-manifest.json"))
+        self.assertEqual(generated["contentVersion"], "7.1")
+        self.assertIsInstance(generated["contentVersion"], str)
+
+    def test_builder_rejects_invalid_content_version(self):
+        source = self.root / "invalid-version-source.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("unused.txt", "test")
+
+        result = run_script(
+            BUILD_SCRIPT,
+            source,
+            self.root / "invalid-version-output.zip",
+            "--content-version",
+            "7.x",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("MAJOR.MINOR", result.stderr)
 
     def test_builder_refuses_to_overwrite_source_or_existing_output(self):
         source = self.root / "source.zip"

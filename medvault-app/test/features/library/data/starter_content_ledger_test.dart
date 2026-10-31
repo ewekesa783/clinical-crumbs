@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medvault_app/features/library/data/bootstrap/starter_content_ledger.dart';
+import 'package:medvault_app/features/library/data/updates/content_version.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -46,20 +47,44 @@ void main() {
   });
 
   test('records and persists installed content version', () async {
-    await ledger.recordInstalledContentVersion(3);
+    await ledger.recordInstalledContentVersion(const ContentVersion(3, 0));
 
-    expect(ledger.installedContentVersion, 3);
-    expect(StarterContentLedger(preferences).installedContentVersion, 3);
+    expect(ledger.installedContentVersion, const ContentVersion(3, 0));
+    expect(StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(3, 0));
   });
 
   test('preserves installed version when resources and deletions change',
       () async {
-    await ledger.recordInstalledContentVersion(4);
+    await ledger.recordInstalledContentVersion(const ContentVersion(4, 0));
     await ledger.registerBundledResources(['starter-a', 'starter-b']);
     await ledger.recordDeletionIfStarter('starter-a');
 
-    expect(ledger.installedContentVersion, 4);
+    expect(ledger.installedContentVersion, const ContentVersion(4, 0));
     expect(ledger.deletedResourceUuids, {'starter-a'});
+  });
+
+
+  test('reads a legacy integer installed version', () async {
+    SharedPreferences.setMockInitialValues({
+      StarterContentLedger.storageKey:
+          '{"knownResourceUuids":[],"deletedResourceUuids":[],"installedContentVersion":7}',
+    });
+    preferences = await SharedPreferences.getInstance();
+    ledger = StarterContentLedger(preferences);
+
+    expect(ledger.installedContentVersion, const ContentVersion(7, 0));
+  });
+
+  test('persists and reloads a decimal content version as a string', () async {
+    await ledger.recordInstalledContentVersion(const ContentVersion(7, 1));
+
+    final stored = preferences.getString(StarterContentLedger.storageKey);
+    expect(stored, contains('"installedContentVersion":"7.1"'));
+
+    final reopened = StarterContentLedger(preferences);
+    expect(reopened.installedContentVersion, const ContentVersion(7, 1));
+    expect(reopened.installedContentVersion.toString(), '7.1');
   });
 
   test('reads legacy ledger without an installed version', () async {

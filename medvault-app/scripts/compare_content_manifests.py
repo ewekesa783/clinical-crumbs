@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
-"""Compare two Clinical Crumbs content manifests by stable UUID."""
+"""Compare Clinical Crumbs manifests by resource title and taxonomy UUID."""
 
 import argparse
 import json
+import re
 from pathlib import Path
+
+
+def parse_content_version(value):
+    if isinstance(value, int) and not isinstance(value, bool):
+        if value >= 1:
+            return value, 0
+        raise ValueError("contentVersion must be positive.")
+
+    if isinstance(value, str):
+        match = re.fullmatch(r"([1-9][0-9]*)(?:\.([0-9]+))?", value)
+        if match:
+            return int(match.group(1)), int(match.group(2) or "0")
+
+    raise ValueError("contentVersion must be a positive integer or MAJOR.MINOR string.")
 
 
 def load_manifest(path):
@@ -15,9 +30,10 @@ def load_manifest(path):
     if not isinstance(data, dict) or data.get("schemaVersion") != 1:
         raise ValueError(f"Unsupported or invalid manifest: {path}")
 
-    version = data.get("contentVersion")
-    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        raise ValueError(f"Invalid contentVersion in {path}")
+    try:
+        parse_content_version(data.get("contentVersion"))
+    except ValueError as exc:
+        raise ValueError(f"Invalid contentVersion in {path}: {exc}") from exc
 
     for collection in ("resources", "taxonomy"):
         entries = data.get(collection)
@@ -60,6 +76,76 @@ def compare_entries(old_entries, new_entries):
 
     for uuid in sorted(old_by_uuid.keys() - new_by_uuid.keys()):
         retired.append({"uuid": uuid, "old": old_by_uuid[uuid]})
+
+    return {
+        "added": added,
+        "changed": changed,
+        "unchanged": unchanged,
+        "retired": retired,
+    }
+
+
+
+def normalize_resource_title(entry):
+    title = entry.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError(
+            f"Resource {entry.get('uuid', '(unknown UUID)')} has no valid title"
+        )
+    return re.sub(r"\\s+", " ", title).strip().casefold()
+
+
+def compare_resources(old_entries, new_entries):
+    def index_by_title(entries, label):
+        indexed = {}
+        for entry in entries:
+            title = normalize_resource_title(entry)
+            if title in indexed:
+                raise ValueError(
+                    f"Duplicate normalized resource title {title!r} in {label} manifest"
+                )
+            indexed[title] = entry
+        return indexed
+
+    old_by_title = index_by_title(old_entries, "old")
+    new_by_title = index_by_title(new_entries, "new")
+
+    added = []
+    changed = []
+    unchanged = []
+    retired = []
+
+    for title in sorted(new_by_title.keys() - old_by_title.keys()):
+        entry = new_by_title[title]
+        added.append({"uuid": entry["uuid"], "new": entry})
+
+    for title in sorted(old_by_title.keys() & new_by_title.keys()):
+        old = old_by_title[title]
+        new = new_by_title[title]
+
+        old_content = {key: value for key, value in old.items() if key != "uuid"}
+        new_content = {key: value for key, value in new.items() if key != "uuid"}
+
+        if old_content == new_content and old["uuid"] == new["uuid"]:
+            unchanged.append({"uuid": new["uuid"]})
+        elif old_content == new_content:
+            changed.append({
+                "uuid": new["uuid"],
+                "old": old,
+                "new": new,
+                "identityChanged": True,
+            })
+        else:
+            changed.append({
+                "uuid": new["uuid"],
+                "old": old,
+                "new": new,
+                "identityChanged": old["uuid"] != new["uuid"],
+            })
+
+    for title in sorted(old_by_title.keys() - new_by_title.keys()):
+        entry = old_by_title[title]
+        retired.append({"uuid": entry["uuid"], "old": entry})
 
     return {
         "added": added,
@@ -147,7 +233,9 @@ def main():
         old = load_manifest(args.old_manifest)
         new = load_manifest(args.new_manifest)
 
-        if new["contentVersion"] <= old["contentVersion"]:
+        if parse_content_version(new["contentVersion"]) <= parse_content_version(
+            old["contentVersion"]
+        ):
             raise ValueError(
                 "The new manifest's contentVersion must be greater than the old "
                 "manifest's version."
@@ -163,7 +251,7 @@ def main():
                 "preserveBookmarksAndReadingProgress": True,
                 "requiresExplicitUserActionToDelete": True,
             },
-            "resources": compare_entries(old["resources"], new["resources"]),
+            "resources": compare_resources(old["resources"], new["resources"]),
             "taxonomy": compare_entries(old["taxonomy"], new["taxonomy"]),
         }
         report["summary"] = {

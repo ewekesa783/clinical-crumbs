@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import io
+import re
 import zipfile
 from pathlib import Path
 
@@ -12,6 +13,18 @@ from pathlib import Path
 MANIFEST_PATH = "content-manifest.json"
 PACK_PATH = "curriculum-pack.json"
 RESOURCE_METADATA_PATH = "resources/metadata.json"
+
+
+def parse_content_version(value):
+    match = re.fullmatch(r"([1-9][0-9]*)(?:\.([0-9]+))?", value)
+    if not match:
+        raise ValueError("Content version must be MAJOR or MAJOR.MINOR.")
+
+    major = int(match.group(1))
+    minor = int(match.group(2) or "0")
+
+    # Preserve the existing integer representation for major-only releases.
+    return major if minor == 0 else f"{major}.{minor}"
 
 
 def canonical_json(value):
@@ -165,14 +178,16 @@ def main():
     parser.add_argument("output_zip", type=Path)
     parser.add_argument(
         "--content-version",
-        type=int,
-        default=1,
-        help="Positive content release version (default: 1).",
+        type=str,
+        default="1",
+        help="Content release version MAJOR or MAJOR.MINOR (default: 1).",
     )
     args = parser.parse_args()
 
-    if args.content_version < 1:
-        parser.error("--content-version must be at least 1.")
+    try:
+        content_version = parse_content_version(args.content_version)
+    except ValueError as exc:
+        parser.error(f"--content-version {exc}")
     if not args.source_zip.is_file():
         parser.error(f"Source ZIP does not exist: {args.source_zip}")
     if args.source_zip.resolve() == args.output_zip.resolve():
@@ -180,7 +195,7 @@ def main():
     if args.output_zip.exists():
         parser.error(f"Output already exists; refusing to overwrite: {args.output_zip}")
 
-    manifest = build_manifest(args.source_zip, args.content_version)
+    manifest = build_manifest(args.source_zip, content_version)
     manifest_bytes = json.dumps(
         manifest,
         ensure_ascii=False,

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:medvault_app/features/library/data/bootstrap/starter_content_ledger.dart';
+import 'package:medvault_app/features/library/data/updates/content_version.dart';
 import 'package:medvault_app/features/library/data/updates/remote_content_manifest_checker.dart';
 import 'package:medvault_app/features/library/data/updates/remote_content_update_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,7 +17,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final preferences = await SharedPreferences.getInstance();
 
-    await StarterContentLedger(preferences).recordInstalledContentVersion(1);
+    await StarterContentLedger(preferences).recordInstalledContentVersion(const ContentVersion(1, 0));
 
     final manifest = {
       'schemaVersion': 1,
@@ -59,8 +60,8 @@ void main() {
         manifestUri: Uri.parse('http://127.0.0.1:8765/content-manifest.json'),
       );
 
-      expect(result.installedContentVersion, 1);
-      expect(result.remoteContentVersion, 2);
+      expect(result.installedContentVersion, const ContentVersion(1, 0));
+      expect(result.remoteContentVersion, const ContentVersion(2, 0));
       expect(result.updateAvailable, isTrue);
     } finally {
       service.close();

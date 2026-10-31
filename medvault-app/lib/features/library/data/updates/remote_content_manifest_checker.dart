@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'content_version.dart';
+
 /// Fetches and validates published content metadata without applying updates.
 class RemoteContentManifestChecker {
   RemoteContentManifestChecker({http.Client? client})
@@ -13,7 +15,7 @@ class RemoteContentManifestChecker {
 
   Future<RemoteContentManifestCheckResult> check({
     required Uri manifestUri,
-    required int? installedContentVersion,
+    required ContentVersion? installedContentVersion,
   }) async {
     if (!manifestUri.hasScheme ||
         (manifestUri.scheme != 'https' && manifestUri.scheme != 'http') ||
@@ -56,7 +58,7 @@ class RemoteContentManifestChecker {
 
     validateManifest(manifest);
 
-    final contentVersion = manifest['contentVersion'] as int;
+    final contentVersion = ContentVersion.tryParse(manifest['contentVersion'])!;
     return RemoteContentManifestCheckResult(
       remoteContentVersion: contentVersion,
       installedContentVersion: installedContentVersion,
@@ -81,7 +83,7 @@ class RemoteContentManifestChecker {
     final sourcePackVersion = manifest['sourcePackVersion'];
     final sourcePackUuid = manifest['sourcePackUuid'];
 
-    if (contentVersion is! int || contentVersion < 1) {
+    if (ContentVersion.tryParse(contentVersion) == null) {
       throw const RemoteContentManifestException(
         'The manifest has an invalid content version.',
       );
@@ -205,8 +207,8 @@ class RemoteContentManifestCheckResult {
     required this.sourcePackVersion,
   });
 
-  final int remoteContentVersion;
-  final int? installedContentVersion;
+  final ContentVersion remoteContentVersion;
+  final ContentVersion? installedContentVersion;
   final bool updateAvailable;
   final int taxonomyCount;
   final int resourceCount;

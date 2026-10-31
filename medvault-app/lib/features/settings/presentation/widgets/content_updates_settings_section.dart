@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../../library/data/updates/content_version.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,8 +29,8 @@ class _ContentUpdatesSettingsSectionState
   bool _advancedExpanded = false;
   String? _status;
   bool? _updateAvailable;
-  int? _installedVersion;
-  int? _remoteVersion;
+  ContentVersion? _installedVersion;
+  ContentVersion? _remoteVersion;
 
   @override
   void initState() {

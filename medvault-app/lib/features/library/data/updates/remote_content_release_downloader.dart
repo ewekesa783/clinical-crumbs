@@ -37,6 +37,126 @@ class RemoteContentReleaseDownloader {
   final StarterLibraryInitializer _initializer;
   final http.Client _client;
   final bool _ownsClient;
+  _PreparedContentRelease? _preparedRelease;
+
+  /// Fetches and validates the release descriptor for the update check.
+  ///
+  /// The validated descriptor is retained for [downloadPreparedRelease], so
+  /// the app does not need to fetch it again when the user chooses to install.
+  Future<RemoteContentManifestCheckResult> checkForUpdate({
+    required Uri releaseUri,
+  }) async {
+    _preparedRelease = null;
+    _validateNetworkUri(releaseUri);
+
+    final descriptorBytes = await _getBytes(
+      releaseUri,
+      maxBytes: maxDescriptorBytes,
+      accept: 'application/json',
+    );
+    final decoded = jsonDecode(utf8.decode(descriptorBytes));
+    if (decoded is! Map<String, dynamic> || decoded['schemaVersion'] != 1) {
+      throw const RemoteContentManifestException(
+        'The release descriptor is invalid or unsupported.',
+      );
+    }
+
+    final contentVersion = ContentVersion.tryParse(decoded['contentVersion']);
+    final archiveUrl = decoded['archiveUrl'];
+    final archiveSha256 = decoded['archiveSha256'];
+    final manifest = decoded['manifest'];
+
+    if (contentVersion == null ||
+        archiveUrl is! String ||
+        archiveSha256 is! String ||
+        !_isSha256(archiveSha256) ||
+        manifest is! Map<String, dynamic>) {
+      throw const RemoteContentManifestException(
+        'The release descriptor is missing valid release information.',
+      );
+    }
+
+    RemoteContentManifestChecker.validateManifest(manifest);
+    final manifestVersion = ContentVersion.tryParse(manifest['contentVersion']);
+    if (manifestVersion != contentVersion) {
+      throw const RemoteContentManifestException(
+        'The release and manifest content versions do not match.',
+      );
+    }
+
+    final archiveUri = Uri.tryParse(archiveUrl);
+    if (archiveUri == null) {
+      throw const RemoteContentManifestException(
+        'The release archive URL is invalid.',
+      );
+    }
+    _validateNetworkUri(archiveUri);
+
+    final installedVersion =
+        StarterContentLedger(_preferences).installedContentVersion;
+    final updateAvailable =
+        installedVersion == null || contentVersion > installedVersion;
+
+    if (updateAvailable) {
+      _preparedRelease = _PreparedContentRelease(
+        contentVersion: contentVersion,
+        archiveUri: archiveUri,
+        archiveSha256: archiveSha256,
+        manifest: manifest,
+      );
+    }
+
+    return RemoteContentManifestCheckResult(
+      remoteContentVersion: contentVersion,
+      installedContentVersion: installedVersion,
+      updateAvailable: updateAvailable,
+      taxonomyCount: (manifest['taxonomy'] as List<dynamic>).length,
+      resourceCount: (manifest['resources'] as List<dynamic>).length,
+      sourcePackUuid: manifest['sourcePackUuid'] as String,
+      sourcePackVersion: manifest['sourcePackVersion'] as int,
+    );
+  }
+
+  /// Applies the release retained by [checkForUpdate].
+  ///
+  /// Returns false if no validated newer release is waiting to be installed.
+  Future<bool> downloadPreparedRelease() async {
+    final release = _preparedRelease;
+    _preparedRelease = null;
+    if (release == null) return false;
+
+    try {
+      final installedVersion =
+          StarterContentLedger(_preferences).installedContentVersion;
+      if (installedVersion != null &&
+          release.contentVersion <= installedVersion) {
+        return false;
+      }
+
+      final archiveBytes = await _getBytes(
+        release.archiveUri,
+        maxBytes: maxArchiveBytes,
+        accept: 'application/zip, application/octet-stream',
+      );
+      final actualSha256 = sha256.convert(archiveBytes).toString();
+      if (actualSha256.toLowerCase() != release.archiveSha256.toLowerCase()) {
+        return false;
+      }
+
+      return _initializer.updateContentFromArchive(
+        Uint8List.fromList(archiveBytes),
+        expectedManifest: release.manifest,
+      );
+    } on RemoteContentManifestException {
+      return false;
+    } on FormatException {
+      return false;
+    } on http.ClientException {
+      return false;
+    } on Exception {
+      return false;
+    }
+  }
 
   /// Returns false when no newer release is available or validation fails.
   ///
@@ -79,7 +199,8 @@ class RemoteContentReleaseDownloader {
 
       final installedVersion =
           StarterContentLedger(_preferences).installedContentVersion;
-      if (installedVersion != null && parsedContentVersion <= installedVersion) {
+      if (installedVersion != null &&
+          parsedContentVersion <= installedVersion) {
         return false;
       }
 
@@ -182,4 +303,18 @@ class RemoteContentReleaseDownloader {
   void close() {
     if (_ownsClient) _client.close();
   }
+}
+
+class _PreparedContentRelease {
+  const _PreparedContentRelease({
+    required this.contentVersion,
+    required this.archiveUri,
+    required this.archiveSha256,
+    required this.manifest,
+  });
+
+  final ContentVersion contentVersion;
+  final Uri archiveUri;
+  final String archiveSha256;
+  final Map<String, dynamic> manifest;
 }

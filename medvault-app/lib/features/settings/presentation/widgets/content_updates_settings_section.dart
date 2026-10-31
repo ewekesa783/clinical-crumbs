@@ -19,14 +19,12 @@ class ContentUpdatesSettingsSection extends ConsumerStatefulWidget {
 
 class _ContentUpdatesSettingsSectionState
     extends ConsumerState<ContentUpdatesSettingsSection> {
-  static const _manifestUrlKey = 'clinical_crumbs_content_manifest_url';
-  static const _releaseUrlKey = 'clinical_crumbs_content_release_url';
+  static const _releaseDescriptorUrl =
+      'https://pub-f80975d431f14276b16996ee0ed3ff7c.r2.dev/release.json';
 
-  final _manifestController = TextEditingController();
-  final _releaseController = TextEditingController();
+  RemoteContentUpdateService? _service;
 
   bool _busy = false;
-  bool _advancedExpanded = false;
   String? _status;
   bool? _updateAvailable;
   ContentVersion? _installedVersion;
@@ -35,15 +33,6 @@ class _ContentUpdatesSettingsSectionState
   @override
   void initState() {
     super.initState();
-    _loadSavedUrls();
-  }
-
-  Future<void> _loadSavedUrls() async {
-    final preferences = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    _manifestController.text = preferences.getString(_manifestUrlKey) ?? '';
-    _releaseController.text = preferences.getString(_releaseUrlKey) ?? '';
-    setState(() {});
   }
 
   Future<RemoteContentUpdateService> _createService(
@@ -69,32 +58,25 @@ class _ContentUpdatesSettingsSectionState
     );
   }
 
-  Future<void> _saveUrls(SharedPreferences preferences) async {
-    await preferences.setString(
-        _manifestUrlKey, _manifestController.text.trim());
-    await preferences.setString(_releaseUrlKey, _releaseController.text.trim());
+  Future<RemoteContentUpdateService> _getService(
+    SharedPreferences preferences,
+  ) async {
+    return _service ??= await _createService(preferences);
   }
 
   Future<void> _checkForUpdate() async {
-    final manifestText = _manifestController.text.trim();
-    final manifestUri = Uri.tryParse(manifestText);
-    if (manifestUri == null || manifestUri.host.isEmpty) {
-      _showStatus('Enter a valid content manifest URL.');
-      return;
-    }
-
     setState(() {
       _busy = true;
       _status = 'Checking for published content…';
       _updateAvailable = null;
     });
 
-    RemoteContentUpdateService? service;
     try {
       final preferences = await SharedPreferences.getInstance();
-      await _saveUrls(preferences);
-      service = await _createService(preferences);
-      final result = await service.checkForUpdate(manifestUri: manifestUri);
+      final service = await _getService(preferences);
+      final result = await service.checkPublishedRelease(
+        releaseUri: Uri.parse(_releaseDescriptorUrl),
+      );
       if (!mounted) return;
 
       setState(() {
@@ -107,22 +89,14 @@ class _ContentUpdatesSettingsSectionState
       });
     } catch (_) {
       _showStatus(
-        'Could not check for updates. Verify the manifest URL and connection.',
+        'Could not check for updates. Please try again when connected.',
       );
     } finally {
-      service?.close();
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _downloadUpdate() async {
-    final releaseText = _releaseController.text.trim();
-    final releaseUri = Uri.tryParse(releaseText);
-    if (releaseUri == null || releaseUri.host.isEmpty) {
-      _showStatus('Enter a valid release descriptor URL.');
-      return;
-    }
-
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -151,12 +125,10 @@ class _ContentUpdatesSettingsSectionState
       _status = 'Downloading and validating content…';
     });
 
-    RemoteContentUpdateService? service;
     try {
       final preferences = await SharedPreferences.getInstance();
-      await _saveUrls(preferences);
-      service = await _createService(preferences);
-      final applied = await service.downloadAndApply(releaseUri: releaseUri);
+      final service = await _getService(preferences);
+      final applied = await service.downloadPreparedRelease();
       if (!mounted) return;
 
       setState(() {
@@ -166,15 +138,16 @@ class _ContentUpdatesSettingsSectionState
               StarterContentLedger(preferences).installedContentVersion;
           _status = 'Content update installed successfully.';
         } else {
+          _updateAvailable = null;
           _status =
-              'The update was not applied. It may be current, unavailable, or invalid.';
+              'The update could not be applied. Please check for updates again.';
         }
       });
     } catch (_) {
       _showStatus(
-          'Unable to apply the update. Your library was not confirmed updated.');
+        'Unable to apply the update. Please check your connection and try again.',
+      );
     } finally {
-      service?.close();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -186,8 +159,7 @@ class _ContentUpdatesSettingsSectionState
 
   @override
   void dispose() {
-    _manifestController.dispose();
-    _releaseController.dispose();
+    _service?.close();
     super.dispose();
   }
 
@@ -297,7 +269,9 @@ class _ContentUpdatesSettingsSectionState
                         : _updateAvailable == true
                             ? Icons.info_outline
                             : _status!.toLowerCase().contains('successfully') ||
-                                    _status!.toLowerCase().contains('up to date')
+                                    _status!
+                                        .toLowerCase()
+                                        .contains('up to date')
                                 ? Icons.check_circle_outline
                                 : Icons.info_outline,
                     size: 18,
@@ -327,57 +301,11 @@ class _ContentUpdatesSettingsSectionState
                         : _checkForUpdate,
                 icon: Icon(showDownload ? Icons.download : Icons.refresh),
                 label: Text(
-                  showDownload ? 'Download and apply update' : 'Check for updates',
+                  showDownload
+                      ? 'Download and apply update'
+                      : 'Check for updates',
                 ),
               ),
-            ),
-            const SizedBox(height: 2),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              initiallyExpanded: _advancedExpanded,
-              onExpansionChanged: (expanded) {
-                setState(() => _advancedExpanded = expanded);
-              },
-              leading: Icon(
-                Icons.tune,
-                size: 20,
-                color: colors.onSurfaceVariant,
-              ),
-              title: const Text('Advanced settings'),
-              subtitle: const Text('Content source URLs'),
-              children: [
-                TextField(
-                  controller: _manifestController,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Content manifest URL',
-                    hintText: 'https://your-host/content-manifest.json',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _releaseController,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Release descriptor URL',
-                    hintText: 'https://your-host/release.json',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Updates are only installed when you choose to download and apply them.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                ),
-              ],
             ),
           ],
         ),

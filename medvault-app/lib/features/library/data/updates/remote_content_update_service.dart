@@ -42,6 +42,24 @@ class RemoteContentUpdateService {
     );
   }
 
+  /// Checks the permanent release descriptor and retains its validated data.
+  Future<RemoteContentManifestCheckResult> checkPublishedRelease({
+    required Uri releaseUri,
+  }) async {
+    final downloader = _downloader;
+    if (downloader == null) {
+      throw StateError('No content release downloader is configured.');
+    }
+    return downloader.checkForUpdate(releaseUri: releaseUri);
+  }
+
+  /// Downloads and applies the release retained by [checkPublishedRelease].
+  Future<bool> downloadPreparedRelease() async {
+    final downloader = _downloader;
+    if (downloader == null) return false;
+    return downloader.downloadPreparedRelease();
+  }
+
   /// Downloads and applies a newer release only when explicitly requested.
   ///
   /// Returns false if no downloader was configured or validation fails.

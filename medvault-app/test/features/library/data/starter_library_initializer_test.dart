@@ -508,6 +508,73 @@ void main() {
     }
   });
 
+  test('checks and installs a published release using one descriptor request',
+      () async {
+    final archiveBytes = buildVersionedArchive(contentVersion: 2);
+    final decodedArchive = ZipDecoder().decodeBytes(archiveBytes);
+    final files = {
+      for (final file in decodedArchive.files)
+        if (file.isFile) file.name: file,
+    };
+    final manifest = jsonDecode(
+      utf8.decode(files['content-manifest.json']!.content as List<int>),
+    ) as Map<String, dynamic>;
+
+    final release = {
+      'schemaVersion': 1,
+      'contentVersion': 2,
+      'archiveUrl': 'http://127.0.0.1:8765/archive.zip',
+      'archiveSha256': sha256.convert(archiveBytes).toString(),
+      'manifest': manifest,
+    };
+
+    final requestedPaths = <String>[];
+    final client = MockClient((request) async {
+      requestedPaths.add(request.url.path);
+
+      if (request.url.path == '/release.json') {
+        return http.Response(jsonEncode(release), 200);
+      }
+      if (request.url.path == '/archive.zip') {
+        return http.Response.bytes(archiveBytes, 200);
+      }
+      return http.Response('Not found', 404);
+    });
+
+    final downloader = RemoteContentReleaseDownloader(
+      preferences: preferences,
+      initializer: initializer,
+      client: client,
+    );
+    final service = RemoteContentUpdateService(
+      preferences: preferences,
+      downloader: downloader,
+    );
+
+    try {
+      final result = await service.checkPublishedRelease(
+        releaseUri: Uri.parse('http://127.0.0.1:8765/release.json'),
+      );
+
+      expect(result.updateAvailable, isTrue);
+      expect(result.remoteContentVersion, const ContentVersion(2, 0));
+      expect(requestedPaths, ['/release.json']);
+
+      expect(await service.downloadPreparedRelease(), isTrue);
+
+      expect(requestedPaths, ['/release.json', '/archive.zip']);
+      expect(await isar.learningResourceModels.count(), greaterThan(0));
+      expect(
+        StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(2, 0),
+      );
+    } finally {
+      service.close();
+      downloader.close();
+      client.close();
+    }
+  });
+
   test('downloads and applies a minor release version 7.1', () async {
     final archiveBytes = buildVersionedArchive(contentVersion: '7.1');
     final decodedArchive = ZipDecoder().decodeBytes(archiveBytes);
@@ -789,7 +856,8 @@ void main() {
     expect(updated.relativeFilePath, originalPath);
     expect(await originalFile.exists(), isTrue);
     expect(await originalFile.readAsBytes(), originalBytes);
-    expect(StarterContentLedger(preferences).installedContentVersion, const ContentVersion(2, 0));
+    expect(StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(2, 0));
   });
 
   test('replaces a changed managed PDF in place on a newer release', () async {
@@ -841,7 +909,8 @@ void main() {
     expect(updated.fileSizeBytes, updatedBytes.length);
     expect(await originalFile.readAsBytes(), updatedBytes);
     expect(await originalFile.readAsBytes(), isNot(equals(originalBytes)));
-    expect(StarterContentLedger(preferences).installedContentVersion, const ContentVersion(2, 0));
+    expect(StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(2, 0));
   });
 
   test('installs HTML lesson ZIPs through the content update pipeline',
@@ -911,7 +980,8 @@ void main() {
     expect(updated.relativeFilePath, originalPath);
     expect(await originalPackage.exists(), isTrue);
     expect(await originalPackage.readAsBytes(), originalBytes);
-    expect(StarterContentLedger(preferences).installedContentVersion, const ContentVersion(3, 0));
+    expect(StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(3, 0));
   });
 
   test('replaces a changed managed HTML lesson after the database commit',
@@ -972,7 +1042,8 @@ void main() {
       utf8.decode(index.content as List<int>),
       contains('Revised lesson'),
     );
-    expect(StarterContentLedger(preferences).installedContentVersion, const ContentVersion(3, 0));
+    expect(StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(3, 0));
   });
 
   test('replaces a managed HTML lesson when the published UUID changes',

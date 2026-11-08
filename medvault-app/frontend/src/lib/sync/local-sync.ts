@@ -1,0 +1,605 @@
+import { PUBLISHED_TAXONOMY_UUIDS } from './published-taxonomy'
+import { databasePromise } from './database'
+import {
+  SUPPORTED_ENTITY_TYPES,
+  type RemoteSyncRecord,
+  type SyncEntityType,
+} from './remote-sync'
+
+export interface SyncApplyResult {
+  applied: number
+  unchanged: number
+  conflicts: number
+  conflictDetails: string[]
+  ignored: number
+}
+
+export interface PendingSyncRecord {
+  entityType: SyncEntityType
+  entityUuid: string
+  payload: Record<string, unknown>
+  deviceUuid: string
+  clientRevision: number
+  expectedServerVersion: number | null
+}
+
+export interface PendingSyncTombstone {
+  entityType: SyncEntityType
+  entityUuid: string
+  deviceUuid: string
+  clientRevision: number
+  expectedServerVersion: number | null
+}
+
+interface LocalSyncRecord {
+  key: string
+  entityType: SyncEntityType
+  entityUuid: string
+  payload: Record<string, unknown>
+  deviceUuid: string
+  clientRevision: number
+  serverVersion: number | null
+  remoteId: string | null
+  isDirty: boolean
+  isDeleted: boolean
+  lastModifiedLocal: string
+  lastSyncedAt: string | null
+}
+
+interface LocalSyncTombstone {
+  key: string
+  entityType: SyncEntityType
+  entityUuid: string
+  deviceUuid: string
+  clientRevision: number
+  serverVersion: number | null
+  remoteId: string | null
+  isDirty: boolean
+  isDeleted: true
+  lastModifiedLocal: string
+  lastSyncedAt: string | null
+}
+
+const RECORDS = 'sync_records'
+const TOMBSTONES = 'sync_tombstones'
+
+function recordKey(type: string, uuid: string): string {
+  return `${type}:${uuid}`
+}
+
+function isEntityType(value: string): value is SyncEntityType {
+  return (SUPPORTED_ENTITY_TYPES as readonly string[]).includes(value)
+}
+
+function isValidPayload(
+  value: unknown,
+  entityType: SyncEntityType,
+): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false
+  }
+
+  const payload = value as Record<string, unknown>
+  if (payload.schemaVersion !== 1 || typeof payload.uuid !== 'string') {
+    return false
+  }
+
+  if (entityType === 'personal_note') {
+    return (
+      typeof payload.title === 'string' &&
+      typeof payload.body === 'string' &&
+      typeof payload.createdAt === 'string' &&
+      Number.isFinite(Date.parse(payload.createdAt)) &&
+      typeof payload.updatedAt === 'string' &&
+      Number.isFinite(Date.parse(payload.updatedAt))
+    )
+  }
+
+  return true
+}
+
+function isUserCreatedTaxonomy(payload: Record<string, unknown>): boolean {
+  return payload.isUserCreated === true
+}
+
+function sortRemoteRecords(records: RemoteSyncRecord[]): RemoteSyncRecord[] {
+  return [...records].sort((a, b) => {
+    if (a.entityType === 'taxonomy' && b.entityType !== 'taxonomy') return -1
+    if (b.entityType === 'taxonomy' && a.entityType !== 'taxonomy') return 1
+
+    if (a.entityType === 'taxonomy' && b.entityType === 'taxonomy') {
+      const depthA = Number(a.payload.depth) || 0
+      const depthB = Number(b.payload.depth) || 0
+      if (depthA !== depthB) return depthA - depthB
+    }
+
+    return a.updatedAt.localeCompare(b.updatedAt)
+  })
+}
+
+/**
+ * Browser-side implementation of the Android LocalSyncDataSource contract.
+ * IndexedDB is the local source of truth for records created or imported
+ * through the web client.
+ */
+export class IndexedDbLocalSyncDataSource {
+  async saveLocalRecord(input: {
+    entityType: SyncEntityType
+    entityUuid: string
+    payload: Record<string, unknown>
+    deviceUuid: string
+  }): Promise<LocalSyncRecord> {
+    if (!isValidPayload(input.payload, input.entityType) || input.payload.uuid !== input.entityUuid) {
+      throw new Error('Local sync payload must have schemaVersion 1 and a matching UUID.')
+    }
+    if (!input.deviceUuid.trim() || !input.entityUuid.trim()) {
+      throw new Error('Local record and device UUIDs must not be empty.')
+    }
+    if (
+      input.entityType === 'taxonomy' &&
+      !isUserCreatedTaxonomy(input.payload)
+    ) {
+      throw new Error('Published taxonomy nodes are not personal sync records.')
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(
+      [RECORDS, TOMBSTONES],
+      'readwrite',
+    )
+    const store = transaction.objectStore(RECORDS)
+    const tombstones = transaction.objectStore(TOMBSTONES)
+    const key = recordKey(input.entityType, input.entityUuid)
+    const current = await store.get(key) as LocalSyncRecord | undefined
+    const tombstone = await tombstones.get(key) as LocalSyncTombstone | undefined
+    const now = new Date().toISOString()
+
+    if (current?.isDeleted || tombstone) {
+      transaction.abort()
+      throw new Error(
+        'This record has been deleted. Restore it explicitly before editing.',
+      )
+    }
+
+    const next: LocalSyncRecord = current
+      ? {
+          ...current,
+          payload: structuredClone(input.payload),
+          deviceUuid: input.deviceUuid,
+          clientRevision: current.clientRevision + 1,
+          isDirty: true,
+          lastModifiedLocal: now,
+        }
+      : {
+          key,
+          entityType: input.entityType,
+          entityUuid: input.entityUuid,
+          payload: structuredClone(input.payload),
+          deviceUuid: input.deviceUuid,
+          clientRevision: 1,
+          serverVersion: null,
+          remoteId: null,
+          isDirty: true,
+          isDeleted: false,
+          lastModifiedLocal: now,
+          lastSyncedAt: null,
+        }
+
+    await store.put(next)
+    await transaction.done
+    return next
+  }
+
+  async markLocalDeleted(
+    entityType: SyncEntityType,
+    entityUuid: string,
+    deviceUuid: string,
+  ): Promise<void> {
+    const database = await databasePromise
+    const transaction = database.transaction(
+      [RECORDS, TOMBSTONES],
+      'readwrite',
+    )
+    const records = transaction.objectStore(RECORDS)
+    const tombstones = transaction.objectStore(TOMBSTONES)
+    const key = recordKey(entityType, entityUuid)
+    const current = await records.get(key) as LocalSyncRecord | undefined
+    const existing = await tombstones.get(key) as LocalSyncTombstone | undefined
+
+    if (existing?.isDirty) {
+      await transaction.done
+      return
+    }
+
+    const now = new Date().toISOString()
+    const revision = Math.max(
+      current?.clientRevision ?? 0,
+      existing?.clientRevision ?? 0,
+    ) + 1
+
+    await records.delete(key)
+    await tombstones.put({
+      key,
+      entityType,
+      entityUuid,
+      deviceUuid,
+      clientRevision: revision,
+      serverVersion: existing?.serverVersion ?? current?.serverVersion ?? null,
+      remoteId: existing?.remoteId ?? current?.remoteId ?? null,
+      isDirty: true,
+      isDeleted: true,
+      lastModifiedLocal: now,
+      lastSyncedAt: existing?.lastSyncedAt ?? current?.lastSyncedAt ?? null,
+    } satisfies LocalSyncTombstone)
+
+    await transaction.done
+  }
+
+  async getPendingRecords(): Promise<PendingSyncRecord[]> {
+    const database = await databasePromise
+    const records = await database.getAll(RECORDS) as LocalSyncRecord[]
+
+    return records
+      .filter((record) =>
+        record.isDirty &&
+        !record.isDeleted &&
+        (record.entityType !== 'taxonomy' ||
+          isUserCreatedTaxonomy(record.payload)),
+      )
+      .sort((a, b) => {
+        const entityOrder: Record<SyncEntityType, number> = {
+          taxonomy: 0,
+          citation: 1,
+          note: 2,
+          personal_note: 3,
+          bookmark: 4,
+          history: 5,
+        }
+
+        const orderDifference =
+          entityOrder[a.entityType] - entityOrder[b.entityType]
+
+        if (orderDifference !== 0) return orderDifference
+
+        if (a.entityType === 'taxonomy' && b.entityType === 'taxonomy') {
+          const depthDifference =
+            (Number(a.payload.depth) || 0) -
+            (Number(b.payload.depth) || 0)
+
+          if (depthDifference !== 0) return depthDifference
+        }
+
+        return a.entityUuid.localeCompare(b.entityUuid)
+      })
+      .map((record) => ({
+        entityType: record.entityType,
+        entityUuid: record.entityUuid,
+        payload: record.payload,
+        deviceUuid: record.deviceUuid,
+        clientRevision: record.clientRevision,
+        expectedServerVersion: record.serverVersion,
+      }))
+  }
+
+  async getPendingTombstones(): Promise<PendingSyncTombstone[]> {
+    const database = await databasePromise
+    const tombstones = await database.getAll(TOMBSTONES) as LocalSyncTombstone[]
+
+    return tombstones
+      .filter((item) => item.isDirty && item.isDeleted && isEntityType(item.entityType))
+      .map((item) => ({
+        entityType: item.entityType,
+        entityUuid: item.entityUuid,
+        deviceUuid: item.deviceUuid,
+        clientRevision: item.clientRevision,
+        expectedServerVersion: item.serverVersion,
+      }))
+  }
+
+  async applyRemoteRecords(
+    remoteRecords: RemoteSyncRecord[],
+  ): Promise<SyncApplyResult> {
+    const result: SyncApplyResult = {
+      applied: 0,
+      unchanged: 0,
+      conflicts: 0,
+      conflictDetails: [],
+      ignored: 0,
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(
+      [RECORDS, TOMBSTONES],
+      'readwrite',
+    )
+    const recordsStore = transaction.objectStore(RECORDS)
+    const tombstonesStore = transaction.objectStore(TOMBSTONES)
+
+    const localRecords = new Map<string, LocalSyncRecord>(
+      (await recordsStore.getAll() as LocalSyncRecord[]).map((item) => [item.key, item]),
+    )
+    const localTombstones = new Map<string, LocalSyncTombstone>(
+      (await tombstonesStore.getAll() as LocalSyncTombstone[]).map((item) => [item.key, item]),
+    )
+
+    for (const remote of sortRemoteRecords(remoteRecords)) {
+      if (
+        !isEntityType(remote.entityType) ||
+        !remote.entityUuid.trim() ||
+        remote.serverVersion < 1 ||
+        remote.clientRevision < 1
+      ) {
+        result.ignored++
+        continue
+      }
+
+      const key = recordKey(remote.entityType, remote.entityUuid)
+      const local = localRecords.get(key)
+      const recordConflict = (reason: string) => {
+        result.conflicts++
+        result.conflictDetails.push(
+          `${remote.entityType}:${remote.entityUuid} — ${reason}`,
+        )
+      }
+      const tombstone = localTombstones.get(key)
+
+      if (remote.isDeleted) {
+        if (remote.entityType === 'taxonomy' && local &&
+            !isUserCreatedTaxonomy(local.payload)) {
+          result.ignored++
+          continue
+        }
+
+        if (local?.isDirty) {
+          recordConflict('local record has unsynced changes')
+          continue
+        }
+
+        if (local && (local.serverVersion ?? 0) >= remote.serverVersion) {
+          result.unchanged++
+          continue
+        }
+
+        if (tombstone?.isDirty) {
+          recordConflict('local deletion has not been synced')
+          continue
+        }
+
+        if (tombstone && (tombstone.serverVersion ?? 0) >= remote.serverVersion) {
+          result.unchanged++
+          continue
+        }
+
+        if (local) {
+          await recordsStore.delete(key)
+          localRecords.delete(key)
+        }
+
+        const nextTombstone: LocalSyncTombstone = {
+          key,
+          entityType: remote.entityType,
+          entityUuid: remote.entityUuid,
+          deviceUuid: remote.deviceUuid,
+          clientRevision: remote.clientRevision,
+          serverVersion: remote.serverVersion,
+          remoteId: remote.id,
+          isDirty: false,
+          isDeleted: true,
+          lastModifiedLocal: remote.updatedAt,
+          lastSyncedAt: new Date().toISOString(),
+        }
+
+        await tombstonesStore.put(nextTombstone)
+        localTombstones.set(key, nextTombstone)
+        result.applied++
+        continue
+      }
+
+      if (!isValidPayload(remote.payload, remote.entityType) ||
+          remote.payload.uuid !== remote.entityUuid) {
+        result.ignored++
+        continue
+      }
+
+      if (remote.entityType === 'taxonomy') {
+        if (!isUserCreatedTaxonomy(remote.payload)) {
+          result.ignored++
+          continue
+        }
+
+        const parentUuid = remote.payload.parentUuid
+        if (parentUuid !== null && parentUuid !== undefined) {
+          const parentKey = recordKey('taxonomy', String(parentUuid))
+          if (
+            !localRecords.has(parentKey) &&
+            !PUBLISHED_TAXONOMY_UUIDS.has(String(parentUuid))
+          ) {
+            recordConflict(`taxonomy parent ${String(parentUuid)} is not present locally or in the published curriculum`)
+            continue
+          }
+        }
+      }
+
+      if (tombstone) {
+        if (tombstone.isDirty) {
+          if (tombstone.serverVersion === remote.serverVersion) {
+            result.unchanged++
+          } else {
+            recordConflict('remote live record conflicts with a pending local deletion')
+          }
+          continue
+        }
+
+        if ((tombstone.serverVersion ?? 0) >= remote.serverVersion) {
+          result.unchanged++
+          continue
+        }
+
+        await tombstonesStore.delete(key)
+        localTombstones.delete(key)
+      }
+
+      if (local) {
+        if (local.isDirty) {
+          if (local.serverVersion === remote.serverVersion) {
+            result.unchanged++
+          } else {
+            recordConflict('remote version differs from an unsynced local record')
+          }
+          continue
+        }
+
+        if ((local.serverVersion ?? 0) >= remote.serverVersion) {
+          result.unchanged++
+          continue
+        }
+      }
+
+      if (remote.entityType === 'note') {
+        const duplicate = [...localRecords.values()].some((item) =>
+          item.entityType === 'note' &&
+          item.entityUuid !== remote.entityUuid &&
+          item.payload.topicUuid === remote.payload.topicUuid &&
+          item.payload.mode === remote.payload.mode,
+        )
+        if (duplicate) {
+          recordConflict('another local note already uses this topic and mode')
+          continue
+        }
+      }
+
+      if (remote.entityType === 'history') {
+        const duplicate = [...localRecords.values()].some((item) =>
+          item.entityType === 'history' &&
+          item.entityUuid !== remote.entityUuid &&
+          item.payload.noteUuid === remote.payload.noteUuid,
+        )
+        if (duplicate) {
+          recordConflict('another local history entry already exists for this note')
+          continue
+        }
+      }
+
+      const next: LocalSyncRecord = {
+        key,
+        entityType: remote.entityType,
+        entityUuid: remote.entityUuid,
+        payload: structuredClone(remote.payload),
+        deviceUuid: remote.deviceUuid,
+        clientRevision: remote.clientRevision,
+        serverVersion: remote.serverVersion,
+        remoteId: remote.id,
+        isDirty: false,
+        isDeleted: false,
+        lastModifiedLocal: remote.updatedAt,
+        lastSyncedAt: new Date().toISOString(),
+      }
+
+      await recordsStore.put(next)
+      localRecords.set(key, next)
+      result.applied++
+    }
+
+    await transaction.done
+    return result
+  }
+
+  async getLocalRecords(entityType?: SyncEntityType): Promise<Array<{
+    entityType: SyncEntityType
+    entityUuid: string
+    payload: Record<string, unknown>
+  }>> {
+    const database = await databasePromise
+    const transaction = database.transaction(RECORDS, 'readonly')
+    const store = transaction.objectStore(RECORDS)
+    const records = await store.getAll() as LocalSyncRecord[]
+    await transaction.done
+
+    return records
+      .filter((record) => !record.isDeleted && (!entityType || record.entityType === entityType))
+      .map((record) => ({
+        entityType: record.entityType,
+        entityUuid: record.entityUuid,
+        payload: structuredClone(record.payload),
+      }))
+  }
+
+  async acknowledgeRecordUpload(input: {
+    entityType: string
+    entityUuid: string
+    uploadedRevision: number
+    remoteId: string
+    serverVersion: number
+  }): Promise<boolean> {
+    if (!isEntityType(input.entityType)) {
+      throw new Error(`Unsupported sync entity type: ${input.entityType}`)
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(RECORDS, 'readwrite')
+    const store = transaction.objectStore(RECORDS)
+    const key = recordKey(input.entityType, input.entityUuid)
+    const current = await store.get(key) as LocalSyncRecord | undefined
+
+    if (
+      !current ||
+      current.isDeleted ||
+      current.clientRevision < input.uploadedRevision ||
+      (current.entityType === 'taxonomy' &&
+        !isUserCreatedTaxonomy(current.payload))
+    ) {
+      await transaction.done
+      return false
+    }
+
+    const next: LocalSyncRecord = {
+      ...current,
+      remoteId: input.remoteId,
+      serverVersion: input.serverVersion,
+      lastSyncedAt: new Date().toISOString(),
+      isDirty: current.clientRevision === input.uploadedRevision
+        ? false
+        : true,
+    }
+
+    await store.put(next)
+    await transaction.done
+    return true
+  }
+
+  async acknowledgeTombstoneUpload(input: {
+    entityType: string
+    entityUuid: string
+    uploadedRevision: number
+  }): Promise<boolean> {
+    if (!isEntityType(input.entityType)) {
+      throw new Error(`Unsupported sync entity type: ${input.entityType}`)
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(TOMBSTONES, 'readwrite')
+    const store = transaction.objectStore(TOMBSTONES)
+    const key = recordKey(input.entityType, input.entityUuid)
+    const current = await store.get(key) as LocalSyncTombstone | undefined
+
+    if (
+      !current ||
+      !current.isDeleted ||
+      current.clientRevision !== input.uploadedRevision
+    ) {
+      await transaction.done
+      return false
+    }
+
+    await store.put({
+      ...current,
+      isDirty: false,
+      lastSyncedAt: new Date().toISOString(),
+    } satisfies LocalSyncTombstone)
+
+    await transaction.done
+    return true
+  }
+}
+
+export const localSync = new IndexedDbLocalSyncDataSource()

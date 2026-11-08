@@ -1,0 +1,528 @@
+import JSZip from 'jszip'
+import {
+  createStarterResourceReplacementPlan,
+  hasStarterResourceReplacements,
+} from './starter-library-replacement'
+import { databasePromise } from '../sync/database'
+import type {
+  QuestionBankFolder,
+  QuestionBankPackage,
+  QuestionBankSession,
+} from '../question-bank/types'
+
+interface TaxonomyNode {
+  uuid: string
+  parentUuid?: string
+  nodeType: 'subject' | 'system' | 'topic'
+  title: string
+  slug: string
+  sortOrder: number
+  [key: string]: unknown
+}
+
+interface ResourceMetadata {
+  uuid: string
+  topicUuid: string
+  title: string
+  originalFileName: string
+  fileSizeBytes: number
+  importedAt: string
+  format: 'pdf' | 'htmlLesson'
+  archivePath: string
+}
+
+interface QuestionBankSessionMetadata {
+  uuid: string
+  folderUuid: string
+  title: string
+  originalFileName: string
+  fileSizeBytes: number
+  importedAt: string
+  archivePath: string
+}
+
+interface CurriculumPack {
+  taxonomyNodes: TaxonomyNode[]
+}
+
+interface ContentManifest {
+  contentVersion: string | number
+  resources: Array<{
+    uuid: string
+    archivePath: string
+    fileSizeBytes: number
+    sha256: string
+  }>
+}
+
+export interface StarterLibraryImportResult {
+  imported: boolean
+  contentVersion: string
+  taxonomyCount: number
+  resourceCount: number
+  questionBankFolderCount: number
+  questionBankSessionCount: number
+}
+
+const UUID_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+function validateQuestionBankFolders(
+  folders: QuestionBankFolder[],
+): void {
+  const folderUuids = new Set<string>()
+
+  for (const folder of folders) {
+    if (
+      !UUID_PATTERN.test(folder.uuid) ||
+      !folder.name?.trim() ||
+      !Number.isInteger(folder.sortOrder) ||
+      !folder.createdAt ||
+      !folder.updatedAt ||
+      folderUuids.has(folder.uuid)
+    ) {
+      throw new Error('The starter Question Bank folder metadata is invalid.')
+    }
+
+    folderUuids.add(folder.uuid)
+  }
+
+  for (const folder of folders) {
+    if (folder.parentUuid !== null) {
+      if (
+        !folder.parentUuid ||
+        !folderUuids.has(folder.parentUuid) ||
+        folder.parentUuid === folder.uuid
+      ) {
+        throw new Error(
+          `Invalid parent folder reference: ${folder.name}`,
+        )
+      }
+    }
+
+    const visited = new Set<string>([folder.uuid])
+    let parentUuid = folder.parentUuid
+
+    while (parentUuid !== null) {
+      if (visited.has(parentUuid)) {
+        throw new Error('The starter Question Bank folders contain a cycle.')
+      }
+
+      visited.add(parentUuid)
+      parentUuid =
+        folders.find((candidate) => candidate.uuid === parentUuid)
+          ?.parentUuid ?? null
+    }
+  }
+}
+
+async function prepareQuestionBank(
+  archive: JSZip,
+): Promise<{
+  folders: QuestionBankFolder[]
+  sessions: QuestionBankSession[]
+  packages: QuestionBankPackage[]
+}> {
+  const foldersFile = archive.file('question-bank/folders.json')
+  const sessionsFile = archive.file('question-bank/sessions.json')
+
+  if (!foldersFile && !sessionsFile) {
+    return { folders: [], sessions: [], packages: [] }
+  }
+
+  if (!foldersFile || !sessionsFile) {
+    throw new Error(
+      'The starter library has incomplete Question Bank metadata.',
+    )
+  }
+
+  const [foldersText, sessionsText] = await Promise.all([
+    foldersFile.async('text'),
+    sessionsFile.async('text'),
+  ])
+
+  const folders = JSON.parse(foldersText) as QuestionBankFolder[]
+  const sessionMetadata = JSON.parse(
+    sessionsText,
+  ) as QuestionBankSessionMetadata[]
+
+  if (!Array.isArray(folders) || !Array.isArray(sessionMetadata)) {
+    throw new Error('The starter Question Bank metadata is invalid.')
+  }
+
+  validateQuestionBankFolders(folders)
+
+  const folderUuids = new Set(folders.map((folder) => folder.uuid))
+  const sessionUuids = new Set<string>()
+
+  const prepared = await Promise.all(
+    sessionMetadata.map(async (session) => {
+      if (
+        !UUID_PATTERN.test(session.uuid) ||
+        !folderUuids.has(session.folderUuid) ||
+        !session.title?.trim() ||
+        !session.originalFileName?.trim() ||
+        !Number.isInteger(session.fileSizeBytes) ||
+        session.fileSizeBytes <= 0 ||
+        !session.importedAt ||
+        session.archivePath !==
+          `question-bank/files/${session.uuid}.zip` ||
+        sessionUuids.has(session.uuid)
+      ) {
+        throw new Error(
+          `Invalid starter Question Bank session metadata: ${session.title}`,
+        )
+      }
+
+      sessionUuids.add(session.uuid)
+
+      const archivedFile = archive.file(session.archivePath)
+
+      if (!archivedFile) {
+        throw new Error(
+          `Missing starter Question Bank package: ${session.title}`,
+        )
+      }
+
+      const bytes = await archivedFile.async('uint8array')
+
+      if (bytes.byteLength !== session.fileSizeBytes) {
+        throw new Error(
+          `Question Bank package size mismatch: ${session.title}`,
+        )
+      }
+
+      const packageBuffer = bytes.slice().buffer as ArrayBuffer
+      const sessionArchive = await JSZip.loadAsync(packageBuffer)
+
+      if (
+        !sessionArchive.file('index.html') &&
+        !sessionArchive.file('preview/index.html')
+      ) {
+        throw new Error(
+          `Question Bank package has no HTML entry point: ${session.title}`,
+        )
+      }
+
+      const relativeFilePath =
+        `question_bank/sessions/${session.uuid}.zip`
+
+      const restoredSession: QuestionBankSession = {
+        uuid: session.uuid,
+        folderUuid: session.folderUuid,
+        title: session.title,
+        originalFileName: session.originalFileName,
+        relativeFilePath,
+        fileSizeBytes: session.fileSizeBytes,
+        importedAt: session.importedAt,
+      }
+
+      const restoredPackage: QuestionBankPackage = {
+        uuid: session.uuid,
+        bytes: packageBuffer,
+        importedAt: session.importedAt,
+      }
+
+      return {
+        session: restoredSession,
+        package: restoredPackage,
+      }
+    }),
+  )
+
+  return {
+    folders,
+    sessions: prepared.map((item) => item.session),
+    packages: prepared.map((item) => item.package),
+  }
+}
+
+export async function installStarterLibrary(
+  archiveUrl: string,
+): Promise<StarterLibraryImportResult> {
+  const response = await fetch(archiveUrl)
+
+  if (!response.ok) {
+    throw new Error(`Could not download the starter library (${response.status}).`)
+  }
+
+  const archive = await JSZip.loadAsync(await response.arrayBuffer())
+
+  const curriculumFile = archive.file('curriculum-pack.json')
+  const metadataFile = archive.file('resources/metadata.json')
+  const manifestFile = archive.file('content-manifest.json')
+
+  if (!curriculumFile || !metadataFile || !manifestFile) {
+    throw new Error('The starter library archive is missing required metadata.')
+  }
+
+  const [curriculumText, metadataText, manifestText] = await Promise.all([
+    curriculumFile.async('text'),
+    metadataFile.async('text'),
+    manifestFile.async('text'),
+  ])
+
+  const curriculum = JSON.parse(curriculumText) as CurriculumPack
+  const resources = JSON.parse(metadataText) as ResourceMetadata[]
+  const manifest = JSON.parse(manifestText) as ContentManifest
+
+  if (
+    !Array.isArray(curriculum.taxonomyNodes) ||
+    !Array.isArray(resources) ||
+    !manifest.contentVersion
+  ) {
+    throw new Error('The starter library metadata is invalid.')
+  }
+
+  const questionBank = await prepareQuestionBank(archive)
+  const db = await databasePromise
+  const installed = await db.get('library_meta', 'starterContentVersion')
+
+  if (installed?.value === String(manifest.contentVersion)) {
+    const [
+      installedNodes,
+      installedResources,
+      installedFolders,
+      installedSessions,
+      installedPackages,
+    ] = await Promise.all([
+      db.getAll('taxonomy_nodes'),
+      db.getAll('learning_resources'),
+      db.getAll('question_bank_folders'),
+      db.getAll('question_bank_sessions'),
+      db.getAll('question_bank_packages'),
+    ])
+
+    const nodesByUuid = new Map(installedNodes.map((record) => [record.uuid, record]))
+    const resourcesByUuid = new Map(installedResources.map((record) => [record.uuid, record]))
+    const foldersByUuid = new Map(installedFolders.map((record) => [record.uuid, record]))
+    const sessionsByUuid = new Map(installedSessions.map((record) => [record.uuid, record]))
+    const packagesByUuid = new Map(installedPackages.map((record) => [record.uuid, record]))
+
+    const taxonomyComplete = curriculum.taxonomyNodes.every((node) => {
+      const record = nodesByUuid.get(node.uuid)
+      return (
+        record &&
+        record.nodeType === node.nodeType &&
+        record.title === node.title &&
+        record.slug === node.slug &&
+        record.sortOrder === node.sortOrder &&
+        (record.parentUuid ?? null) === (node.parentUuid ?? null)
+      )
+    })
+
+    const resourcesComplete = resources.every((resource) => {
+      const record = resourcesByUuid.get(resource.uuid)
+      return (
+        record &&
+        record.topicUuid === resource.topicUuid &&
+        record.title === resource.title &&
+        record.originalFileName === resource.originalFileName &&
+        record.fileSizeBytes === resource.fileSizeBytes &&
+        record.importedAt === resource.importedAt &&
+        record.format === resource.format &&
+        record.archivePath === resource.archivePath &&
+        record.content != null
+      )
+    })
+
+    const foldersComplete = questionBank.folders.every((folder) => {
+      const record = foldersByUuid.get(folder.uuid)
+      return (
+        record &&
+        record.name === folder.name &&
+        record.sortOrder === folder.sortOrder &&
+        record.createdAt === folder.createdAt &&
+        record.updatedAt === folder.updatedAt &&
+        record.parentUuid === (folder.parentUuid ?? '')
+      )
+    })
+
+    const sessionsComplete = questionBank.sessions.every((session) => {
+      const record = sessionsByUuid.get(session.uuid)
+      return (
+        record &&
+        record.folderUuid === session.folderUuid &&
+        record.title === session.title &&
+        record.originalFileName === session.originalFileName &&
+        record.relativeFilePath === session.relativeFilePath &&
+        record.fileSizeBytes === session.fileSizeBytes &&
+        record.importedAt === session.importedAt
+      )
+    })
+
+    const packagesComplete = questionBank.sessions.every((session) => {
+      const record = packagesByUuid.get(session.uuid)
+      return (
+        record?.bytes instanceof ArrayBuffer &&
+        record.bytes.byteLength === session.fileSizeBytes
+      )
+    })
+
+    if (
+      taxonomyComplete &&
+      resourcesComplete &&
+      foldersComplete &&
+      sessionsComplete &&
+      packagesComplete &&
+      !hasStarterResourceReplacements(installedResources, resources)
+    ) {
+      return {
+        imported: false,
+        contentVersion: String(manifest.contentVersion),
+        taxonomyCount: curriculum.taxonomyNodes.length,
+        resourceCount: resources.length,
+        questionBankFolderCount: questionBank.folders.length,
+        questionBankSessionCount: questionBank.sessions.length,
+      }
+    }
+  }
+
+  // Extract and validate everything before opening the IndexedDB transaction.
+  const preparedResources = await Promise.all(
+    resources.map(async (resource) => {
+      const archivedFile = archive.file(resource.archivePath)
+
+      if (!archivedFile) {
+        throw new Error(`Missing starter resource: ${resource.title}`)
+      }
+
+      const bytes = await archivedFile.async('uint8array')
+
+      if (bytes.byteLength !== resource.fileSizeBytes) {
+        throw new Error(`Starter resource size mismatch: ${resource.title}`)
+      }
+
+      if (resource.format === 'htmlLesson') {
+        const lessonPackage = await JSZip.loadAsync(
+          bytes.buffer.slice(
+            bytes.byteOffset,
+            bytes.byteOffset + bytes.byteLength,
+          ) as ArrayBuffer,
+        )
+        const indexFile = lessonPackage.file('index.html')
+
+        if (!indexFile) {
+          throw new Error(`HTML lesson has no index.html: ${resource.title}`)
+        }
+
+        return {
+          ...resource,
+          content: await indexFile.async('text'),
+        }
+      }
+
+      if (resource.format === 'pdf') {
+        const pdfBytes = new Uint8Array(bytes.byteLength)
+        pdfBytes.set(bytes)
+
+        return {
+          ...resource,
+          content: new Blob([pdfBytes.buffer], { type: 'application/pdf' }),
+        }
+      }
+
+      throw new Error(`Unsupported resource format: ${resource.format}`)
+    }),
+  )
+
+  const transaction = db.transaction(
+    [
+      'taxonomy_nodes',
+      'learning_resources',
+      'bookmarks',
+      'reading_history',
+      'question_bank_folders',
+      'question_bank_sessions',
+      'question_bank_packages',
+      'library_meta',
+    ],
+    'readwrite',
+  )
+
+  const taxonomyStore = transaction.objectStore('taxonomy_nodes')
+  const resourceStore = transaction.objectStore('learning_resources')
+  const bookmarkStore = transaction.objectStore('bookmarks')
+  const historyStore = transaction.objectStore('reading_history')
+  const folderStore = transaction.objectStore('question_bank_folders')
+  const sessionStore = transaction.objectStore('question_bank_sessions')
+  const packageStore = transaction.objectStore('question_bank_packages')
+  const metaStore = transaction.objectStore('library_meta')
+
+  type BookmarkRecord = {
+    resourceUuid: string
+    title: string
+    format: 'pdf' | 'htmlLesson'
+    dateAdded: number
+  }
+
+  type HistoryRecord = {
+    resourceUuid: string
+    title: string
+    format: 'pdf' | 'htmlLesson'
+    lastOpenedAt: number
+    progress?: unknown
+  }
+
+  const [installedResources, existingBookmarks, existingHistory] =
+    await Promise.all([
+      resourceStore.getAll(),
+      bookmarkStore.getAll() as Promise<BookmarkRecord[]>,
+      historyStore.getAll() as Promise<HistoryRecord[]>,
+    ])
+
+  const replacementPlan = createStarterResourceReplacementPlan(
+    installedResources,
+    preparedResources,
+    existingBookmarks,
+    existingHistory,
+  )
+  const retiredUuids = new Set(replacementPlan.retiredUuids)
+
+  await Promise.all([
+    ...curriculum.taxonomyNodes.map((node) => taxonomyStore.put(node)),
+    ...preparedResources.map((resource) => resourceStore.put(resource)),
+    ...Array.from(retiredUuids, (uuid) => resourceStore.delete(uuid)),
+    ...existingBookmarks
+      .filter((entry) => retiredUuids.has(entry.resourceUuid))
+      .map((entry) => bookmarkStore.delete(entry.resourceUuid)),
+    ...existingHistory
+      .filter((entry) => retiredUuids.has(entry.resourceUuid))
+      .map((entry) => historyStore.delete(entry.resourceUuid)),
+    ...replacementPlan.bookmarksToWrite.map((entry) =>
+      bookmarkStore.put(entry),
+    ),
+    ...replacementPlan.historyToWrite.map((entry) =>
+      historyStore.put(entry),
+    ),
+    ...questionBank.folders.map((folder) =>
+      folderStore.put({
+        ...folder,
+        parentUuid: folder.parentUuid ?? '',
+      }),
+    ),
+    ...questionBank.sessions.map((session) => sessionStore.put(session)),
+    ...questionBank.packages.map((questionBankPackage) =>
+      packageStore.put(questionBankPackage),
+    ),
+    metaStore.put({
+      key: 'starterContentVersion',
+      value: String(manifest.contentVersion),
+    }),
+    metaStore.put({
+      key: 'starterLibraryInstalledAt',
+      value: new Date().toISOString(),
+    }),
+  ])
+
+  await transaction.done
+
+  return {
+    imported: true,
+    contentVersion: String(manifest.contentVersion),
+    taxonomyCount: curriculum.taxonomyNodes.length,
+    resourceCount: resources.length,
+    questionBankFolderCount: questionBank.folders.length,
+    questionBankSessionCount: questionBank.sessions.length,
+  }
+}

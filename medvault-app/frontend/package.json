@@ -1,0 +1,22 @@
+{
+  "name": "frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/generate-published-taxonomy.mjs && tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "~7.0.2",
+    "vite": "^8.3.5"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.0",
+    "idb": "^8.0.4",
+    "jszip": "^3.10.2",
+    "lucide": "^1.68.0",
+    "pdfjs-dist": "^6.5.438"
+  }
+}

@@ -215,6 +215,36 @@ class StarterContentLedger {
     return true;
   }
 
+  /// Retires old starter UUIDs after a resource is replaced under a new UUID.
+  ///
+  /// This is an identity migration, not a user deletion. Do not add these
+  /// UUIDs or their identities to either deletion set.
+  Future<void> retireReplacedBundledResources(
+    Iterable<String> uuids,
+  ) async {
+    final data = _read();
+    final retired = uuids.toSet();
+    if (retired.isEmpty) return;
+
+    final knownUuids =
+        Set<String>.from(data['knownResourceUuids'] as List<String>)
+          ..removeAll(retired);
+    final knownIdentities =
+        Map<String, String>.from(data['knownResourceIdentities'] as Map)
+          ..removeWhere((uuid, _) => retired.contains(uuid));
+
+    await _write(
+      knownResourceUuids: knownUuids,
+      deletedResourceUuids:
+          Set<String>.from(data['deletedResourceUuids'] as List<String>),
+      knownResourceIdentities: knownIdentities,
+      deletedResourceIdentities:
+          Set<String>.from(data['deletedResourceIdentities'] as List<String>),
+      installedContentVersion:
+          data['installedContentVersion'] as ContentVersion?,
+    );
+  }
+
   Future<void> _write({
     required Set<String> knownResourceUuids,
     required Set<String> deletedResourceUuids,

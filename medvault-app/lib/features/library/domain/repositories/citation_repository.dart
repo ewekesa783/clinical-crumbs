@@ -5,6 +5,9 @@ abstract class CitationRepository {
 
   Future<Citation?> getByUuid(String uuid);
 
+  /// Returns all citations for library-wide synchronization.
+  Future<List<Citation>> getAll();
+
   /// Returns citations for each UUID in [uuids], preserving both the
   /// input order and multiplicity (a repeated UUID yields a repeated
   /// entry). A UUID with no matching citation is silently omitted from

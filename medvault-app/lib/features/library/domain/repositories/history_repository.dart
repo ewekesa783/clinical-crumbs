@@ -21,6 +21,9 @@ abstract class HistoryRepository {
 
   Future<History?> getByUuid(String uuid);
 
+  /// Returns all history entries for library-wide synchronization.
+  Future<List<History>> getAll();
+
   /// Renamed from the earlier `getMostRecentByNoteUuid` during Task
   /// A.5A: since `noteUuid` is now unique, there is at most one entry
   /// per note, so "most recent" was a misleading name for what is simply

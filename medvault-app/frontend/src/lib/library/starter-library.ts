@@ -3,6 +3,9 @@ import {
   createStarterResourceReplacementPlan,
   hasStarterResourceReplacements,
 } from './starter-library-replacement'
+import {
+  createQuestionBankReconciliationPlan,
+} from './question-bank-reconciliation'
 import { databasePromise } from '../sync/database'
 import type {
   QuestionBankFolder,
@@ -246,7 +249,14 @@ export async function installStarterLibrary(
     throw new Error(`Could not download the starter library (${response.status}).`)
   }
 
-  const archive = await JSZip.loadAsync(await response.arrayBuffer())
+  return installStarterLibraryFromArchive(await response.arrayBuffer())
+}
+
+export async function installStarterLibraryFromArchive(
+  archiveBytes: ArrayBuffer,
+  expectedManifest?: Record<string, unknown>,
+): Promise<StarterLibraryImportResult> {
+  const archive = await JSZip.loadAsync(archiveBytes)
 
   const curriculumFile = archive.file('curriculum-pack.json')
   const metadataFile = archive.file('resources/metadata.json')
@@ -266,6 +276,33 @@ export async function installStarterLibrary(
   const resources = JSON.parse(metadataText) as ResourceMetadata[]
   const manifest = JSON.parse(manifestText) as ContentManifest
 
+  if (expectedManifest) {
+    const canonicalize = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        return value.map(canonicalize)
+      }
+
+      if (value !== null && typeof value === 'object') {
+        return Object.fromEntries(
+          Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, entry]) => [key, canonicalize(entry)]),
+        )
+      }
+
+      return value
+    }
+
+    if (
+      JSON.stringify(canonicalize(manifest)) !==
+      JSON.stringify(canonicalize(expectedManifest))
+    ) {
+      throw new Error(
+        'The content archive manifest does not match the published release.',
+      )
+    }
+  }
+
   if (
     !Array.isArray(curriculum.taxonomyNodes) ||
     !Array.isArray(resources) ||
@@ -278,19 +315,31 @@ export async function installStarterLibrary(
   const db = await databasePromise
   const installed = await db.get('library_meta', 'starterContentVersion')
 
+  const [
+    installedFolders,
+    installedSessions,
+    installedPackages,
+  ] = await Promise.all([
+    db.getAll('question_bank_folders'),
+    db.getAll('question_bank_sessions'),
+    db.getAll('question_bank_packages'),
+  ])
+
+  const questionBankPlan = createQuestionBankReconciliationPlan(
+    installedFolders.map((folder) => ({
+      ...folder,
+      parentUuid: folder.parentUuid || null,
+    })),
+    installedSessions,
+    questionBank.folders,
+    questionBank.sessions,
+    questionBank.packages,
+  )
+
   if (installed?.value === String(manifest.contentVersion)) {
-    const [
-      installedNodes,
-      installedResources,
-      installedFolders,
-      installedSessions,
-      installedPackages,
-    ] = await Promise.all([
+    const [installedNodes, installedResources] = await Promise.all([
       db.getAll('taxonomy_nodes'),
       db.getAll('learning_resources'),
-      db.getAll('question_bank_folders'),
-      db.getAll('question_bank_sessions'),
-      db.getAll('question_bank_packages'),
     ])
 
     const nodesByUuid = new Map(installedNodes.map((record) => [record.uuid, record]))
@@ -365,6 +414,7 @@ export async function installStarterLibrary(
       foldersComplete &&
       sessionsComplete &&
       packagesComplete &&
+      !questionBankPlan.changed &&
       !hasStarterResourceReplacements(installedResources, resources)
     ) {
       return {
@@ -495,15 +545,26 @@ export async function installStarterLibrary(
     ...replacementPlan.historyToWrite.map((entry) =>
       historyStore.put(entry),
     ),
-    ...questionBank.folders.map((folder) =>
+    ...questionBankPlan.foldersToWrite.map((folder) =>
       folderStore.put({
         ...folder,
         parentUuid: folder.parentUuid ?? '',
       }),
     ),
-    ...questionBank.sessions.map((session) => sessionStore.put(session)),
-    ...questionBank.packages.map((questionBankPackage) =>
+    ...questionBankPlan.sessionsToWrite.map((session) =>
+      sessionStore.put(session),
+    ),
+    ...questionBankPlan.packagesToWrite.map((questionBankPackage) =>
       packageStore.put(questionBankPackage),
+    ),
+    ...questionBankPlan.sessionUuidsToDelete.map((uuid) =>
+      sessionStore.delete(uuid),
+    ),
+    ...questionBankPlan.packageUuidsToDelete.map((uuid) =>
+      packageStore.delete(uuid),
+    ),
+    ...questionBankPlan.folderUuidsToDelete.map((uuid) =>
+      folderStore.delete(uuid),
     ),
     metaStore.put({
       key: 'starterContentVersion',

@@ -30,6 +30,8 @@ class RemoteContentUpdateService {
   final RemoteContentReleaseDownloader? _downloader;
   final bool _ownsDownloader;
 
+  String? get lastFailureReason => _downloader?.lastFailureReason;
+
   Future<RemoteContentManifestCheckResult> checkForUpdate({
     required Uri manifestUri,
   }) {
@@ -54,10 +56,16 @@ class RemoteContentUpdateService {
   }
 
   /// Downloads and applies the release retained by [checkPublishedRelease].
-  Future<bool> downloadPreparedRelease() async {
+  Future<bool> downloadPreparedRelease({
+    void Function(int received, int? total)? onProgress,
+    void Function(String phase)? onPhase,
+  }) async {
     final downloader = _downloader;
     if (downloader == null) return false;
-    return downloader.downloadPreparedRelease();
+    return downloader.downloadPreparedRelease(
+      onProgress: onProgress,
+      onPhase: onPhase,
+    );
   }
 
   /// Downloads and applies a newer release only when explicitly requested.

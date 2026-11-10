@@ -2,6 +2,11 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
+import 'package:medvault_app/core/database/sync_tombstone_model.dart';
+import 'package:medvault_app/core/database/sync_tombstone_writer.dart';
+import 'package:medvault_app/core/storage/device_identity.dart';
+import 'package:medvault_app/core/sync/sync_metadata_factory.dart';
+import 'package:medvault_app/core/time/clock.dart';
 import 'package:medvault_app/features/library/data/models/learning_resource_model.dart';
 import 'package:medvault_app/features/library/data/repositories/isar_learning_resource_repository.dart';
 import 'package:medvault_app/features/library/domain/entities/learning_resource.dart';
@@ -10,14 +15,19 @@ void main() {
   late Isar isar;
   late Directory tempDir;
   late IsarLearningResourceRepository repository;
+  late SyncMetadataFactory metadataFactory;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('medvault_resource_test_');
     isar = await Isar.open(
-      [LearningResourceModelSchema],
+      [LearningResourceModelSchema, SyncTombstoneModelSchema],
       directory: tempDir.path,
     );
-    repository = IsarLearningResourceRepository(isar);
+    metadataFactory = SyncMetadataFactory(
+      deviceIdentity: DeviceIdentity(deviceId: 'test-device'),
+      clock: _FixedClock(DateTime.utc(2026, 10, 30, 12)),
+    );
+    repository = IsarLearningResourceRepository(isar, metadataFactory);
   });
 
   tearDown(() async {
@@ -34,6 +44,8 @@ void main() {
     String relativeFilePath = 'pdfs/resource.pdf',
     int fileSizeBytes = 1024,
     DateTime? importedAt,
+    LearningResourceProvenance provenance =
+        LearningResourceProvenance.unknownLegacy,
   }) {
     return LearningResource(
       uuid: uuid,
@@ -43,6 +55,7 @@ void main() {
       relativeFilePath: relativeFilePath,
       fileSizeBytes: fileSizeBytes,
       importedAt: importedAt ?? DateTime.utc(2026, 1, 1),
+      provenance: provenance,
     );
   }
 
@@ -119,6 +132,87 @@ void main() {
     expect(resources, hasLength(1));
   });
 
+  test('saving an unknownLegacy update preserves known provenance', () async {
+    await repository.save(
+      LearningResource(
+        uuid: 'resource-1',
+        topicUuid: 'topic-1',
+        title: 'Original title',
+        originalFileName: 'Original title.pdf',
+        relativeFilePath: 'pdfs/resource.pdf',
+        fileSizeBytes: 1024,
+        importedAt: DateTime.utc(2026, 1, 1),
+        provenance: LearningResourceProvenance.published,
+      ),
+    );
+
+    await repository.save(makeResource(
+      uuid: 'resource-1',
+      topicUuid: 'topic-1',
+      title: 'Updated title',
+    ));
+
+    final fetched = await repository.getByUuid('resource-1');
+    expect(fetched, isNotNull);
+    expect(fetched!.title, 'Updated title');
+    expect(fetched.provenance, LearningResourceProvenance.published);
+  });
+
+  test('saving an explicitly personal resource stores personal provenance',
+      () async {
+    await repository.save(
+      LearningResource(
+        uuid: 'resource-personal',
+        topicUuid: 'topic-1',
+        title: 'Personal notes',
+        originalFileName: 'Personal notes.pdf',
+        relativeFilePath: 'pdfs/personal.pdf',
+        fileSizeBytes: 512,
+        importedAt: DateTime.utc(2026, 1, 2),
+        provenance: LearningResourceProvenance.personal,
+      ),
+    );
+
+    final fetched = await repository.getByUuid('resource-personal');
+    expect(fetched, isNotNull);
+    expect(fetched!.provenance, LearningResourceProvenance.personal);
+    expect(fetched.syncMetadata, isNotNull);
+    expect(fetched.syncMetadata!.syncRevision, 1);
+    expect(fetched.syncMetadata!.isDirty, isTrue);
+  });
+
+  test('deleting a personal resource writes a tombstone', () async {
+    await repository.save(makeResource(
+      uuid: 'personal-delete',
+      topicUuid: 'topic-1',
+      title: 'Personal resource',
+      provenance: LearningResourceProvenance.personal,
+    ));
+
+    await repository.deleteByUuid('personal-delete');
+
+    expect(await repository.getByUuid('personal-delete'), isNull);
+    final tombstones = await isar.syncTombstoneModels.where().findAll();
+    expect(tombstones, hasLength(1));
+    expect(tombstones.single.entityType, SyncTombstoneWriter.learningResource);
+    expect(tombstones.single.entityUuid, 'personal-delete');
+    expect(tombstones.single.sync.isDeleted, isTrue);
+    expect(tombstones.single.sync.syncRevision, 2);
+  });
+
+  test('deleting a legacy resource does not write a personal tombstone',
+      () async {
+    await repository.save(makeResource(
+      uuid: 'legacy-delete',
+      topicUuid: 'topic-1',
+      title: 'Legacy resource',
+    ));
+
+    await repository.deleteByUuid('legacy-delete');
+
+    expect(await isar.syncTombstoneModels.where().findAll(), isEmpty);
+  });
+
   test('deleteByUuid removes metadata', () async {
     await repository.save(makeResource(
       uuid: 'resource-1',
@@ -131,4 +225,13 @@ void main() {
     expect(await repository.getByUuid('resource-1'), isNull);
     expect(await repository.getByTopicUuid('topic-1'), isEmpty);
   });
+}
+
+class _FixedClock implements Clock {
+  const _FixedClock(this.value);
+
+  final DateTime value;
+
+  @override
+  DateTime now() => value;
 }

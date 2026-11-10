@@ -1,5 +1,7 @@
 import 'package:isar/isar.dart';
 
+import '../../../../core/database/sync_tombstone_writer.dart';
+import '../../../../core/sync/sync_metadata_factory.dart';
 import '../../domain/entities/taxonomy_node.dart';
 import '../../domain/repositories/taxonomy_repository.dart';
 import '../models/taxonomy_node_mapper.dart';
@@ -16,9 +18,10 @@ import '../models/taxonomy_node_model.dart';
 /// and Engineering Implementation Specification §26. Contrast with
 /// IsarNoteRepository, which correctly uses `.where()`.
 class IsarTaxonomyRepository implements TaxonomyRepository {
-  IsarTaxonomyRepository(this._isar);
+  IsarTaxonomyRepository(this._isar, this._metadataFactory);
 
   final Isar _isar;
+  final SyncMetadataFactory _metadataFactory;
 
   @override
   Future<void> save(TaxonomyNode node) async {
@@ -53,10 +56,20 @@ class IsarTaxonomyRepository implements TaxonomyRepository {
   @override
   Future<void> deleteByUuid(String uuid) async {
     await _isar.writeTxn(() async {
-      await _isar.taxonomyNodeModels
-          .where()
-          .uuidEqualTo(uuid)
-          .deleteAll();
+      final model =
+          await _isar.taxonomyNodeModels.where().uuidEqualTo(uuid).findFirst();
+      if (model == null) return;
+
+      await SyncTombstoneWriter(
+        isar: _isar,
+        metadataFactory: _metadataFactory,
+      ).writeIfAbsent(
+        entityType: SyncTombstoneWriter.taxonomy,
+        entityUuid: model.uuid,
+        currentSync: model.sync,
+      );
+
+      await _isar.taxonomyNodeModels.delete(model.id);
     });
   }
 

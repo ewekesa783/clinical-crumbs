@@ -16,6 +16,7 @@ class SyncMetadataMapper {
       remoteId: model.remoteId,
       lastModifiedLocal: model.lastModifiedLocal,
       lastSyncedAt: model.lastSyncedAt,
+      serverVersion: model.serverVersion,
       isDirty: model.isDirty,
       isDeleted: model.isDeleted,
       deviceId: model.deviceId,
@@ -28,6 +29,7 @@ class SyncMetadataMapper {
       ..remoteId = domain.remoteId
       ..lastModifiedLocal = domain.lastModifiedLocal
       ..lastSyncedAt = domain.lastSyncedAt
+      ..serverVersion = domain.serverVersion
       ..isDirty = domain.isDirty
       ..isDeleted = domain.isDeleted
       ..deviceId = domain.deviceId

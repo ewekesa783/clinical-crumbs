@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Clinical Crumbs manifests by resource title and taxonomy UUID."""
+"""Compare Clinical Crumbs manifests by resource UUID and taxonomy UUID."""
 
 import argparse
 import json
@@ -86,66 +86,51 @@ def compare_entries(old_entries, new_entries):
 
 
 
-def normalize_resource_title(entry):
-    title = entry.get("title")
-    if not isinstance(title, str) or not title.strip():
-        raise ValueError(
-            f"Resource {entry.get('uuid', '(unknown UUID)')} has no valid title"
-        )
-    return re.sub(r"\\s+", " ", title).strip().casefold()
-
-
 def compare_resources(old_entries, new_entries):
-    def index_by_title(entries, label):
+    def index_by_uuid(entries, label):
         indexed = {}
         for entry in entries:
-            title = normalize_resource_title(entry)
-            if title in indexed:
+            resource_uuid = entry.get("uuid")
+            if not isinstance(resource_uuid, str) or not resource_uuid.strip():
+                raise ValueError(f"Resource without a valid UUID in {label} manifest")
+            if resource_uuid in indexed:
                 raise ValueError(
-                    f"Duplicate normalized resource title {title!r} in {label} manifest"
+                    f"Duplicate resource UUID {resource_uuid!r} in {label} manifest"
                 )
-            indexed[title] = entry
+            indexed[resource_uuid] = entry
         return indexed
 
-    old_by_title = index_by_title(old_entries, "old")
-    new_by_title = index_by_title(new_entries, "new")
+    old_by_uuid = index_by_uuid(old_entries, "old")
+    new_by_uuid = index_by_uuid(new_entries, "new")
 
-    added = []
+    added = [
+        {"uuid": new_by_uuid[resource_uuid]["uuid"], "new": new_by_uuid[resource_uuid]}
+        for resource_uuid in sorted(new_by_uuid.keys() - old_by_uuid.keys())
+    ]
+
     changed = []
     unchanged = []
-    retired = []
+    retired = [
+        {"uuid": old_by_uuid[resource_uuid]["uuid"], "old": old_by_uuid[resource_uuid]}
+        for resource_uuid in sorted(old_by_uuid.keys() - new_by_uuid.keys())
+    ]
 
-    for title in sorted(new_by_title.keys() - old_by_title.keys()):
-        entry = new_by_title[title]
-        added.append({"uuid": entry["uuid"], "new": entry})
-
-    for title in sorted(old_by_title.keys() & new_by_title.keys()):
-        old = old_by_title[title]
-        new = new_by_title[title]
+    for resource_uuid in sorted(old_by_uuid.keys() & new_by_uuid.keys()):
+        old = old_by_uuid[resource_uuid]
+        new = new_by_uuid[resource_uuid]
 
         old_content = {key: value for key, value in old.items() if key != "uuid"}
         new_content = {key: value for key, value in new.items() if key != "uuid"}
 
-        if old_content == new_content and old["uuid"] == new["uuid"]:
-            unchanged.append({"uuid": new["uuid"]})
-        elif old_content == new_content:
-            changed.append({
-                "uuid": new["uuid"],
-                "old": old,
-                "new": new,
-                "identityChanged": True,
-            })
+        if old_content == new_content:
+            unchanged.append({"uuid": resource_uuid})
         else:
             changed.append({
-                "uuid": new["uuid"],
+                "uuid": resource_uuid,
                 "old": old,
                 "new": new,
-                "identityChanged": old["uuid"] != new["uuid"],
+                "identityChanged": False,
             })
-
-    for title in sorted(old_by_title.keys() - new_by_title.keys()):
-        entry = old_by_title[title]
-        retired.append({"uuid": entry["uuid"], "old": entry})
 
     return {
         "added": added,

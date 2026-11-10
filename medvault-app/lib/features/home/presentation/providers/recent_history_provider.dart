@@ -1,6 +1,6 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../library/domain/services/library_service.dart';
 
 part 'recent_history_provider.g.dart';

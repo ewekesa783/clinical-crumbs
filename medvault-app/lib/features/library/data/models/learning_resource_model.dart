@@ -1,5 +1,7 @@
 import 'package:isar/isar.dart';
 
+import '../../../../core/database/sync_metadata_model.dart';
+
 part 'learning_resource_model.g.dart';
 
 /// Local metadata for a learning resource stored in MedVault's file directory.
@@ -26,4 +28,8 @@ class LearningResourceModel {
   late int fileSizeBytes;
 
   late DateTime importedAt;
+
+  String? provenance;
+
+  SyncMetadataModel? sync;
 }

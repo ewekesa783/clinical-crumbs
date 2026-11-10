@@ -15,6 +15,8 @@ class SyncMetadataModel {
 
   DateTime? lastSyncedAt;
 
+  int? serverVersion;
+
   late bool isDirty;
 
   late bool isDeleted;

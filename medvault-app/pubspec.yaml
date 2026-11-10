@@ -1,6 +1,6 @@
 name: medvault_app
 description: Clinical Crumbs — offline-first medical education application.
-version: 1.0.0+1
+version: 1.0.2+3
 publish_to: 'none'
 
 environment:
@@ -32,6 +32,9 @@ dependencies:
   package_info_plus: 8.0.2
   webview_flutter: 4.9.0
   share_plus: ^10.1.4
+  supabase_flutter: ^2.15.4
+  sembast: 3.8.2
+  sembast_web: 2.4.0+4
 
 dev_dependencies:
   flutter_test:
@@ -44,6 +47,13 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    - family: Fraunces
+      fonts:
+        - asset: assets/fonts/Fraunces.ttf
   assets:
     - assets/bootstrap/medvault-starter-library.zip
     - assets/images/icons/library_books.png

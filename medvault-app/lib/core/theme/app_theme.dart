@@ -94,4 +94,102 @@ class AppTheme {
       ),
     );
   }
+
+  /// Editorial desktop/PWA themes. Native themes above remain unchanged.
+  static ThemeData get webLight => _webTheme(brightness: Brightness.light);
+
+  static ThemeData get webDark => _webTheme(brightness: Brightness.dark);
+
+  static ThemeData _webTheme({required Brightness brightness}) {
+    final isLight = brightness == Brightness.light;
+    const ink = Color(0xFF0A0F14);
+    const cream = Color(0xFFEADCC8);
+
+    final background = isLight ? cream : ink;
+    final surface = isLight ? const Color(0xFFF4EAD9) : const Color(0xFF111820);
+    final foreground = isLight ? ink : cream;
+    final secondary =
+        isLight ? const Color(0xFF4A4538) : const Color(0xFFB5A994);
+    final border = isLight ? const Color(0xFFD4C3A8) : const Color(0xFF1F2A33);
+    final outline = isLight ? const Color(0xFFCDBB9F) : const Color(0xFF263441);
+    final active = isLight ? const Color(0xFFD3C0A2) : const Color(0xFF1E2730);
+    final accent = isLight ? const Color(0xFF5A4A30) : cream;
+
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: accent,
+      brightness: brightness,
+    ).copyWith(
+      primary: accent,
+      onPrimary: isLight ? Colors.white : ink,
+      secondary: secondary,
+      onSecondary: foreground,
+      surface: surface,
+      onSurface: foreground,
+      outline: outline,
+      outlineVariant: border,
+      secondaryContainer: active,
+      onSecondaryContainer: foreground,
+      error: AppColors.error,
+    );
+
+    final baseTextTheme = AppTypography.textTheme.apply(
+      fontFamily: 'Inter',
+      bodyColor: foreground,
+      displayColor: foreground,
+    );
+
+    return ThemeData(
+      brightness: brightness,
+      colorScheme: colorScheme,
+      scaffoldBackgroundColor: background,
+      fontFamily: 'Inter',
+      textTheme: baseTextTheme.copyWith(
+        displayLarge:
+            baseTextTheme.displayLarge?.copyWith(fontFamily: 'Fraunces'),
+        displayMedium:
+            baseTextTheme.displayMedium?.copyWith(fontFamily: 'Fraunces'),
+        displaySmall:
+            baseTextTheme.displaySmall?.copyWith(fontFamily: 'Fraunces'),
+        headlineLarge:
+            baseTextTheme.headlineLarge?.copyWith(fontFamily: 'Fraunces'),
+        headlineMedium:
+            baseTextTheme.headlineMedium?.copyWith(fontFamily: 'Fraunces'),
+        headlineSmall:
+            baseTextTheme.headlineSmall?.copyWith(fontFamily: 'Fraunces'),
+      ),
+      dividerColor: border,
+      useMaterial3: true,
+      appBarTheme: AppBarTheme(
+        backgroundColor: background,
+        foregroundColor: foreground,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+      ),
+      cardTheme: CardTheme(
+        color: surface,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: border),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: surface,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: outline),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: outline),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: accent, width: 1.5),
+        ),
+      ),
+    );
+  }
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:isar/isar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../../core/sync/sync_metadata_factory.dart';
 import 'full_library_backup_recovery_journal.dart';
 import 'full_library_backup_restorer.dart';
 
@@ -13,7 +14,9 @@ class FullLibraryBackupRecoveryService {
     required SharedPreferences preferences,
     Future<Directory> Function()? documentsDirectoryProvider,
     FullLibraryBackupRecoveryJournal? journal,
+    required SyncMetadataFactory metadataFactory,
   })  : _isar = isar,
+        _metadataFactory = metadataFactory,
         _preferences = preferences,
         _documentsDirectoryProvider = documentsDirectoryProvider,
         _journal = journal ??
@@ -22,6 +25,7 @@ class FullLibraryBackupRecoveryService {
             );
 
   final Isar _isar;
+  final SyncMetadataFactory _metadataFactory;
   final SharedPreferences _preferences;
   final Future<Directory> Function()? _documentsDirectoryProvider;
   final FullLibraryBackupRecoveryJournal _journal;
@@ -39,6 +43,7 @@ class FullLibraryBackupRecoveryService {
       preferences: _preferences,
       documentsDirectoryProvider: _documentsDirectoryProvider,
       recoveryJournal: _journal,
+      metadataFactory: _metadataFactory,
     ).restore(
       snapshot,
       recoveringInterruptedRestore: true,

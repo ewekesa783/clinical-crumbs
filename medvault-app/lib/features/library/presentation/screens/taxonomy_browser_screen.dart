@@ -1,11 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,13 +12,13 @@ import '../../data/bootstrap/starter_content_ledger.dart';
 
 import '../../../../app/router/app_router.dart';
 import '../../../../core/constants/spacing_tokens.dart';
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../../core/utils/uuid_generator.dart';
-import '../../../../core/sync/sync_metadata.dart';
 import '../../domain/entities/learning_resource.dart';
 import '../../domain/entities/note.dart';
 import '../../domain/entities/taxonomy_node.dart';
 import '../../data/repositories/single_topic_json_importer.dart';
+import '../../data/repositories/library_import_export_contracts.dart';
 import '../../data/topic_packages/prototype_html_lesson_archive_reader.dart';
 import '../../data/topic_packages/prototype_lesson_archive_reader.dart';
 import '../providers/taxonomy_browser_provider.dart';
@@ -33,11 +32,90 @@ String _topicSlug(String title) => title
 Future<String?> _promptForTopicName(
   BuildContext context, {
   String? initialTitle,
+  String entityLabel = 'topic',
 }) {
   return showDialog<String>(
     context: context,
-    builder: (_) => _TopicNameDialog(initialTitle: initialTitle),
+    builder: (_) => _TopicNameDialog(
+      initialTitle: initialTitle,
+      entityLabel: entityLabel,
+    ),
   );
+}
+
+Future<void> _addSystem(
+  BuildContext context,
+  WidgetRef ref,
+  TaxonomyNode parent,
+) async {
+  if (!kDebugMode || parent.nodeType != NodeType.subject) return;
+
+  final title = await _promptForTopicName(
+    context,
+    entityLabel: 'system',
+  );
+  if (!context.mounted || title == null) return;
+
+  final slug = _topicSlug(title);
+  if (slug.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Enter a valid system name.')),
+    );
+    return;
+  }
+
+  try {
+    final repository = await ref.read(taxonomyRepositoryProvider.future);
+    final siblings = await repository.getChildren(parent.uuid);
+
+    if (siblings.any((node) => node.slug == slug)) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('A system with that name already exists.')),
+      );
+      return;
+    }
+
+    final now = ref.read(clockProvider).now();
+    final uuid = UuidGenerator().call();
+    final sortOrder = siblings.fold<int>(
+          -1,
+          (highest, node) =>
+              node.sortOrder > highest ? node.sortOrder : highest,
+        ) +
+        1;
+    final syncFactory = await ref.read(syncMetadataFactoryProvider.future);
+
+    await repository.save(
+      TaxonomyNode(
+        uuid: uuid,
+        parentUuid: parent.uuid,
+        path: '${parent.path}/$uuid',
+        depth: parent.depth + 1,
+        nodeType: NodeType.system,
+        title: title,
+        slug: slug,
+        sortOrder: sortOrder,
+        noteCount: 0,
+        isUserCreated: true,
+        createdAt: now,
+        updatedAt: now,
+        sync: syncFactory(),
+      ),
+    );
+
+    ref.invalidate(taxonomyBrowserProvider(parent.uuid));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('System added.')),
+    );
+  } catch (_) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Unable to add this system.')),
+    );
+  }
 }
 
 Future<void> _addTopic(
@@ -117,14 +195,16 @@ Future<void> _renameTopic(
   TaxonomyNode topic,
 ) async {
   if (!kDebugMode ||
-      topic.nodeType != NodeType.topic ||
+      (topic.nodeType != NodeType.topic && topic.nodeType != NodeType.system) ||
       topic.parentUuid == null) {
     return;
   }
 
+  final entityLabel = topic.nodeType == NodeType.system ? 'system' : 'topic';
   final title = await _promptForTopicName(
     context,
     initialTitle: topic.title,
+    entityLabel: entityLabel,
   );
   if (!context.mounted || title == null || title == topic.title) return;
 
@@ -149,7 +229,7 @@ Future<void> _renameTopic(
     }
 
     final now = ref.read(clockProvider).now();
-    final oldSync = topic.sync;
+    final syncFactory = await ref.read(syncMetadataFactoryProvider.future);
 
     await repository.save(
       TaxonomyNode(
@@ -169,15 +249,7 @@ Future<void> _renameTopic(
         isUserCreated: topic.isUserCreated,
         createdAt: topic.createdAt,
         updatedAt: now,
-        sync: SyncMetadata(
-          remoteId: oldSync.remoteId,
-          lastModifiedLocal: now,
-          lastSyncedAt: oldSync.lastSyncedAt,
-          isDirty: true,
-          isDeleted: oldSync.isDeleted,
-          deviceId: oldSync.deviceId,
-          syncRevision: oldSync.syncRevision + 1,
-        ),
+        sync: syncFactory.markModified(topic.sync),
       ),
     );
 
@@ -202,16 +274,18 @@ Future<void> _deleteUserCreatedTopic(
   bool closeCurrentScreen = false,
 }) async {
   if (!kDebugMode ||
-      topic.nodeType != NodeType.topic ||
+      (topic.nodeType != NodeType.topic && topic.nodeType != NodeType.system) ||
       !topic.isUserCreated ||
       topic.parentUuid == null) {
     return;
   }
 
+  final entityLabel = topic.nodeType == NodeType.system ? 'system' : 'topic';
+
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('Delete topic?'),
+      title: Text('Delete $entityLabel?'),
       content: Text(
         '“${topic.title}” and everything inside it will be permanently '
         'deleted, including nested topics, detailed notes, bookmarks, '
@@ -224,7 +298,7 @@ Future<void> _deleteUserCreatedTopic(
         ),
         FilledButton(
           onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: const Text('Delete topic'),
+          child: Text('Delete $entityLabel'),
         ),
       ],
     ),
@@ -304,7 +378,7 @@ Future<void> _deleteUserCreatedTopic(
 
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('“${topic.title}” deleted.')),
+      SnackBar(content: Text('“${topic.title}” $entityLabel deleted.')),
     );
     if (closeCurrentScreen && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
@@ -328,7 +402,7 @@ Future<void> _importStructuredJsonForTopic(
   WidgetRef ref,
   TaxonomyNode destination,
 ) async {
-  if (!kDebugMode) return;
+  if (!kDebugMode || kIsWeb) return;
 
   try {
     final selection = await FilePicker.platform.pickFiles(
@@ -445,7 +519,7 @@ Future<void> _importPdfForTopic(
   WidgetRef ref,
   String topicUuid,
 ) async {
-  if (!kDebugMode) return;
+  if (!kDebugMode || kIsWeb) return;
 
   String? storedPath;
 
@@ -508,7 +582,8 @@ Future<void> _importPdfForTopic(
       }
     }
 
-    storedPath = await storage.importPdf(sourcePath);
+    final importedPath = await storage.importPdf(sourcePath);
+    storedPath = importedPath;
     final clock = ref.read(clockProvider);
 
     await repository.save(
@@ -517,9 +592,10 @@ Future<void> _importPdfForTopic(
         topicUuid: topicUuid,
         title: title,
         originalFileName: selectedFile.name,
-        relativeFilePath: storedPath,
+        relativeFilePath: importedPath,
         fileSizeBytes: selectedFile.size,
         importedAt: clock.now(),
+        provenance: LearningResourceProvenance.personal,
       ),
     );
 
@@ -596,7 +672,7 @@ Future<void> _importHtmlLessonForTopic(
   WidgetRef ref,
   String topicUuid,
 ) async {
-  if (!kDebugMode) return;
+  if (!kDebugMode || kIsWeb) return;
 
   final messenger = ScaffoldMessenger.of(context);
   String? storedPath;
@@ -623,10 +699,7 @@ Future<void> _importHtmlLessonForTopic(
       );
     }
 
-    Uint8List? sourceBytes = selectedFile.bytes;
-    if (sourceBytes == null && selectedFile.path != null) {
-      sourceBytes = await File(selectedFile.path!).readAsBytes();
-    }
+    final sourceBytes = selectedFile.bytes;
 
     if (sourceBytes == null || sourceBytes.isEmpty) {
       throw const FormatException(
@@ -673,7 +746,9 @@ Future<void> _importHtmlLessonForTopic(
       }
     }
 
-    storedPath = await storage.importHtmlLessonPackageBytes(packageBytes);
+    final importedPath =
+        await storage.importHtmlLessonPackageBytes(packageBytes);
+    storedPath = importedPath;
     final clock = ref.read(clockProvider);
 
     await repository.save(
@@ -682,9 +757,10 @@ Future<void> _importHtmlLessonForTopic(
         topicUuid: topicUuid,
         title: title.trim(),
         originalFileName: selectedFile.name,
-        relativeFilePath: storedPath,
+        relativeFilePath: importedPath,
         fileSizeBytes: packageBytes.length,
         importedAt: clock.now(),
+        provenance: LearningResourceProvenance.personal,
       ),
     );
 
@@ -718,9 +794,13 @@ Future<void> _importHtmlLessonForTopic(
 }
 
 class _TopicNameDialog extends StatefulWidget {
-  const _TopicNameDialog({this.initialTitle});
+  const _TopicNameDialog({
+    this.initialTitle,
+    this.entityLabel = 'topic',
+  });
 
   final String? initialTitle;
+  final String entityLabel;
 
   @override
   State<_TopicNameDialog> createState() => _TopicNameDialogState();
@@ -745,13 +825,16 @@ class _TopicNameDialogState extends State<_TopicNameDialog> {
   Widget build(BuildContext context) {
     final editing = widget.initialTitle != null;
     return AlertDialog(
-      title: Text(editing ? 'Edit topic' : 'Add topic'),
+      title: Text(
+        editing ? 'Edit ${widget.entityLabel}' : 'Add ${widget.entityLabel}',
+      ),
       content: TextField(
         controller: _controller,
         autofocus: true,
         textCapitalization: TextCapitalization.words,
-        decoration: const InputDecoration(
-          labelText: 'Topic name',
+        decoration: InputDecoration(
+          labelText: '${widget.entityLabel[0].toUpperCase()}'
+              '${widget.entityLabel.substring(1)} name',
           border: OutlineInputBorder(),
         ),
         onSubmitted: (value) {
@@ -860,7 +943,8 @@ class TaxonomyBrowserScreen extends ConsumerWidget {
         ),
         actions: browserAsync.maybeWhen(
           data: (data) => kDebugMode &&
-                  data.node.nodeType == NodeType.topic &&
+                  (data.node.nodeType == NodeType.topic ||
+                      data.node.nodeType == NodeType.system) &&
                   data.node.isUserCreated
               ? [
                   IconButton(
@@ -916,6 +1000,7 @@ class TaxonomyBrowserScreen extends ConsumerWidget {
               _importHtmlLessonForTopic(context, ref, data.node.uuid),
           onImportJson: () =>
               _importStructuredJsonForTopic(context, ref, data.node),
+          onAddSystem: () => _addSystem(context, ref, data.node),
           onAddTopic: () => _addTopic(context, ref, data.node),
           onRenameTopic: (topic) => _renameTopic(context, ref, topic),
           onDeleteTopic: (topic) =>
@@ -932,6 +1017,7 @@ class _TaxonomyBrowserContent extends StatelessWidget {
     required this.onImportPdf,
     required this.onImportHtmlLesson,
     required this.onImportJson,
+    required this.onAddSystem,
     required this.onAddTopic,
     required this.onRenameTopic,
     required this.onDeleteTopic,
@@ -941,6 +1027,7 @@ class _TaxonomyBrowserContent extends StatelessWidget {
   final VoidCallback onImportPdf;
   final VoidCallback onImportHtmlLesson;
   final VoidCallback onImportJson;
+  final VoidCallback onAddSystem;
   final VoidCallback onAddTopic;
   final ValueChanged<TaxonomyNode> onRenameTopic;
   final ValueChanged<TaxonomyNode> onDeleteTopic;
@@ -964,6 +1051,17 @@ class _TaxonomyBrowserContent extends StatelessWidget {
           ),
         ],
         const SizedBox(height: AppSpacing.xl),
+        if (kDebugMode && data.node.nodeType == NodeType.subject) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: onAddSystem,
+              icon: const Icon(Icons.add),
+              label: const Text('Add system'),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ],
         if (kDebugMode && data.node.nodeType == NodeType.system) ...[
           Align(
             alignment: Alignment.centerLeft,
@@ -990,7 +1088,8 @@ class _TaxonomyBrowserContent extends StatelessWidget {
           _ChildTopicsSection(
             children: data.children,
             childNodesByParent: data.childNodesByParent,
-            canEditTopics: data.node.nodeType == NodeType.system,
+            canEditTopics: data.node.nodeType == NodeType.system ||
+                data.node.nodeType == NodeType.subject,
             onRenameTopic: onRenameTopic,
             onDeleteTopic: onDeleteTopic,
           ),
@@ -1003,7 +1102,7 @@ class _TaxonomyBrowserContent extends StatelessWidget {
           ),
         ],
         if (data.children.isEmpty) ...[
-          if (kDebugMode) ...[
+          if (kDebugMode && !kIsWeb) ...[
             Wrap(
               spacing: AppSpacing.sm,
               runSpacing: AppSpacing.sm,
@@ -1102,14 +1201,16 @@ class _ChildTopicsSection extends StatelessWidget {
                   children: [
                     if (kDebugMode &&
                         canEditTopics &&
-                        child.nodeType == NodeType.topic)
+                        (child.nodeType == NodeType.topic ||
+                            child.nodeType == NodeType.system))
                       IconButton(
                         tooltip: 'Edit topic name',
                         icon: const Icon(Icons.edit_outlined),
                         onPressed: () => onRenameTopic(child),
                       ),
                     if (kDebugMode &&
-                        child.nodeType == NodeType.topic &&
+                        (child.nodeType == NodeType.topic ||
+                            child.nodeType == NodeType.system) &&
                         child.isUserCreated)
                       IconButton(
                         tooltip: 'Delete topic',
@@ -1220,7 +1321,7 @@ class _LearningResourceCard extends ConsumerWidget {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (kDebugMode)
+            if (kDebugMode && !kIsWeb)
               IconButton(
                 tooltip: 'Delete PDF',
                 icon: const Icon(Icons.delete_outline),

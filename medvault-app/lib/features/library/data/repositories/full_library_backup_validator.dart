@@ -171,6 +171,16 @@ class FullLibraryBackupValidator {
       );
     }
 
+    final hasQuestionBankFolders =
+        actualPaths.contains('question-bank/folders.json');
+    final hasQuestionBankSessions =
+        actualPaths.contains('question-bank/sessions.json');
+    if (hasQuestionBankFolders != hasQuestionBankSessions) {
+      throw const FormatException(
+        'The backup contains incomplete Question Bank metadata.',
+      );
+    }
+
     for (final path in actualPaths) {
       if (!_isAllowedPayloadPath(path)) {
         throw FormatException(
@@ -216,6 +226,8 @@ class FullLibraryBackupValidator {
             'The backup contains an invalid HTML lesson package: "$path".',
           );
         }
+      } else if (path.startsWith('question-bank/files/')) {
+        _validateQuestionBankSessionArchive(bytes, path);
       }
     }
 
@@ -481,6 +493,173 @@ class FullLibraryBackupValidator {
       noteIds,
       citationIds,
     );
+
+    _validateQuestionBankSnapshot(payloads);
+  }
+
+  void _validateQuestionBankSnapshot(Map<String, Uint8List> payloads) {
+    final foldersBytes = payloads['question-bank/folders.json'];
+    final sessionsBytes = payloads['question-bank/sessions.json'];
+
+    // Legacy library-only backups omit both files and must not imply that
+    // the Question Bank should be cleared during restoration.
+    if (foldersBytes == null && sessionsBytes == null) return;
+    if (foldersBytes == null || sessionsBytes == null) {
+      _fail('The backup contains incomplete Question Bank metadata.');
+    }
+
+    final folders = _decodeJsonList(
+      foldersBytes,
+      'question-bank/folders.json',
+    );
+    final sessions = _decodeJsonList(
+      sessionsBytes,
+      'question-bank/sessions.json',
+    );
+
+    final folderParents = <String, String?>{};
+    for (var i = 0; i < folders.length; i++) {
+      final row = folders[i];
+      final at = 'question-bank/folders.json[$i]';
+      final id = _uuid(row['uuid'], '$at.uuid');
+      if (folderParents.containsKey(id)) {
+        _fail('$at.uuid is duplicated.');
+      }
+
+      final parent = _nullableString(row['parentUuid'], '$at.parentUuid');
+      if (parent != null) _uuid(parent, '$at.parentUuid');
+
+      _nonEmptyString(row['name'], '$at.name');
+      _nonNegativeInt(row['sortOrder'], '$at.sortOrder');
+      _timestamp(row['createdAt'], '$at.createdAt');
+      _timestamp(row['updatedAt'], '$at.updatedAt');
+      folderParents[id] = parent;
+    }
+
+    for (final entry in folderParents.entries) {
+      final parent = entry.value;
+      if (parent != null && !folderParents.containsKey(parent)) {
+        _fail(
+          'Question Bank folder "${entry.key}" references '
+          'missing parent "$parent".',
+        );
+      }
+    }
+
+    for (final start in folderParents.keys) {
+      final visited = <String>{};
+      String? current = start;
+      while (current != null) {
+        if (!visited.add(current)) {
+          _fail(
+            'The Question Bank folder hierarchy contains a cycle '
+            'involving "$current".',
+          );
+        }
+        current = folderParents[current];
+      }
+    }
+
+    final sessionIds = <String>{};
+    final referencedPaths = <String>{};
+    for (var i = 0; i < sessions.length; i++) {
+      final row = sessions[i];
+      final at = 'question-bank/sessions.json[$i]';
+      final id = _uuid(row['uuid'], '$at.uuid');
+      if (!sessionIds.add(id)) _fail('$at.uuid is duplicated.');
+
+      final folderId = _uuid(row['folderUuid'], '$at.folderUuid');
+      if (!folderParents.containsKey(folderId)) {
+        _fail(
+          '$at.folderUuid references missing Question Bank folder "$folderId".',
+        );
+      }
+
+      _nonEmptyString(row['title'], '$at.title');
+      _nonEmptyString(row['originalFileName'], '$at.originalFileName');
+      final size = _nonNegativeInt(row['fileSizeBytes'], '$at.fileSizeBytes');
+      if (size == 0) _fail('$at.fileSizeBytes must be greater than zero.');
+      _timestamp(row['importedAt'], '$at.importedAt');
+
+      final expectedPath = 'question-bank/files/$id.zip';
+      final archivePath =
+          _nonEmptyString(row['archivePath'], '$at.archivePath');
+      if (archivePath != expectedPath) {
+        _fail('$at.archivePath must be "$expectedPath".');
+      }
+      if (!referencedPaths.add(archivePath)) {
+        _fail('$at.archivePath is referenced more than once.');
+      }
+
+      final bytes = payloads[archivePath];
+      if (bytes == null) {
+        _fail('Question Bank session "$id" has no matching ZIP payload.');
+      }
+      if (bytes.length != size) {
+        _fail(
+          'Question Bank session "$id" fileSizeBytes does not match its payload.',
+        );
+      }
+    }
+
+    final actualPaths = payloads.keys
+        .where((path) => path.startsWith('question-bank/files/'))
+        .toSet();
+    if (actualPaths.length != referencedPaths.length ||
+        !actualPaths.containsAll(referencedPaths)) {
+      _fail(
+        'The backup contains missing or unreferenced Question Bank ZIP files.',
+      );
+    }
+  }
+
+  void _validateQuestionBankSessionArchive(
+    List<int> bytes,
+    String archivePath,
+  ) {
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(bytes);
+    } catch (_) {
+      _fail(
+        'The backup contains an unreadable Question Bank session ZIP: "$archivePath".',
+      );
+    }
+
+    final entryNames = <String>{};
+    for (final entry in archive.files) {
+      var name = entry.name;
+      if (!entry.isFile && name.endsWith('/')) {
+        name = name.substring(0, name.length - 1);
+      }
+
+      if (name.isEmpty ||
+          name.startsWith('/') ||
+          name.contains(r'\') ||
+          RegExp(r'^[A-Za-z]:').hasMatch(name) ||
+          name.split('/').any(
+                (part) => part.isEmpty || part == '.' || part == '..',
+              )) {
+        _fail(
+          'Question Bank session "$archivePath" contains an unsafe ZIP path.',
+        );
+      }
+
+      if (!entry.isFile) continue;
+      if (!entryNames.add(name)) {
+        _fail(
+          'Question Bank session "$archivePath" contains a duplicate ZIP entry.',
+        );
+      }
+    }
+
+    if (!entryNames.contains('index.html') &&
+        !entryNames.contains('preview/index.html')) {
+      _fail(
+        'Question Bank session "$archivePath" must contain '
+        'index.html or preview/index.html.',
+      );
+    }
   }
 
   void _validateCurriculumPack(
@@ -725,6 +904,7 @@ class FullLibraryBackupValidator {
     if (path.isEmpty ||
         path.startsWith('/') ||
         path.contains(r'\') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(path) ||
         path.endsWith('/')) {
       return false;
     }
@@ -734,7 +914,17 @@ class FullLibraryBackupValidator {
   }
 
   bool _isAllowedPayloadPath(String path) {
-    if (_requiredPayloadPaths.contains(path)) return true;
+    if (_requiredPayloadPaths.contains(path) ||
+        path == 'question-bank/folders.json' ||
+        path == 'question-bank/sessions.json') {
+      return true;
+    }
+
+    if (path.startsWith('question-bank/files/')) {
+      final name = path.substring('question-bank/files/'.length);
+      return name.endsWith('.zip') &&
+          _uuidPattern.hasMatch(name.substring(0, name.length - 4));
+    }
 
     if (path.startsWith('resources/pdfs/')) {
       final name = path.substring('resources/pdfs/'.length);

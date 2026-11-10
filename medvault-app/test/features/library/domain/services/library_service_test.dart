@@ -88,6 +88,9 @@ class _FakeCitationRepository implements CitationRepository {
     }
     return result;
   }
+
+  @override
+  Future<List<Citation>> getAll() async => _store.values.toList();
 }
 
 class _FakeBookmarkRepository implements BookmarkRepository {
@@ -119,6 +122,9 @@ class _FakeBookmarkRepository implements BookmarkRepository {
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return entries.take(limit).toList();
   }
+
+  @override
+  Future<List<Bookmark>> getAll() async => _store.values.toList();
 }
 
 class _FakeHistoryRepository implements HistoryRepository {
@@ -153,6 +159,9 @@ class _FakeHistoryRepository implements HistoryRepository {
       ..sort((a, b) => b.viewedAt.compareTo(a.viewedAt));
     return (limit == null ? entries : entries.take(limit)).toList();
   }
+
+  @override
+  Future<List<History>> getAll() async => _store.values.toList();
 }
 
 SyncMetadata _sync() => SyncMetadata(
@@ -188,6 +197,15 @@ void main() {
       historyRepository: historyRepository,
       generateUuid: () => 'generated-${uuidCounter++}',
       createSyncMetadata: _sync,
+      markSyncModified: (current) => SyncMetadata(
+        remoteId: current.remoteId,
+        lastModifiedLocal: DateTime.utc(2026, 6, 1),
+        lastSyncedAt: current.lastSyncedAt,
+        isDirty: true,
+        isDeleted: false,
+        deviceId: 'device-editing',
+        syncRevision: current.syncRevision + 1,
+      ),
       now: () => DateTime.utc(2026, 6, 1),
     );
   });
@@ -268,7 +286,7 @@ void main() {
     expect(updated.updatedAt, DateTime.utc(2026, 6, 1));
     expect(updated.sync.remoteId, 'remote-1');
     expect(updated.sync.lastSyncedAt, DateTime.utc(2026, 1, 2));
-    expect(updated.sync.deviceId, 'device-original');
+    expect(updated.sync.deviceId, 'device-editing');
     expect(updated.sync.isDirty, isTrue);
     expect(updated.sync.isDeleted, isFalse);
     expect(updated.sync.syncRevision, 8);
@@ -400,6 +418,10 @@ void main() {
 
     expect(second!.uuid, first!.uuid);
     expect(second.viewedAt, DateTime.utc(2026, 1, 2));
+    expect(second.sync.syncRevision, 2);
+    expect(second.sync.deviceId, 'device-editing');
+    expect(second.sync.isDirty, isTrue);
+    expect(second.sync.isDeleted, isFalse);
   });
 
   test('recordResourceViewed creates a History entry for a PDF resource',
@@ -416,8 +438,7 @@ void main() {
     expect(entry.viewedAt, DateTime.utc(2026, 1, 1));
   });
 
-  test('recordResourceViewed updates the existing PDF history entry',
-      () async {
+  test('recordResourceViewed updates the existing PDF history entry', () async {
     await service.recordResourceViewed(
       'pdf-1',
       viewedAt: DateTime.utc(2026, 1, 1),
@@ -661,7 +682,8 @@ void main() {
     expect(await service.isNoteBookmarked('note-1'), isTrue);
   });
 
-  test('unbookmarkResource removes only the selected resource bookmark', () async {
+  test('unbookmarkResource removes only the selected resource bookmark',
+      () async {
     for (final uuid in ['note-a', 'note-b']) {
       await bookmarkRepository.save(Bookmark(
         uuid: 'bookmark-$uuid',
@@ -724,5 +746,4 @@ void main() {
 
     expect(await historyRepository.getRecent(limit: null), isEmpty);
   });
-
 }

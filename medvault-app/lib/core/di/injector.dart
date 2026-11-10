@@ -5,15 +5,22 @@ import '../../app/bootstrap.dart';
 import '../utils/uuid_generator.dart';
 import '../time/clock.dart';
 import '../sync/sync_metadata_factory.dart';
+import '../sync/isar_local_sync_data_source.dart';
+import '../database/sync_tombstone_repository.dart';
 import '../storage/isar_device_identity_repository.dart';
 import '../storage/device_identity_repository.dart';
 import '../storage/learning_resource_file_storage.dart';
+import '../../features/question_bank/data/storage/question_bank_file_storage.dart';
 import '../../features/library/data/repositories/isar_bookmark_repository.dart';
 import '../../features/library/data/repositories/isar_citation_repository.dart';
 import '../../features/library/data/repositories/isar_history_repository.dart';
 import '../../features/library/data/repositories/isar_learning_resource_repository.dart';
 import '../../features/library/data/repositories/isar_note_repository.dart';
 import '../../features/library/data/repositories/isar_taxonomy_repository.dart';
+import '../../features/question_bank/data/repositories/isar_question_bank_folder_repository.dart';
+import '../../features/question_bank/data/repositories/isar_question_bank_session_repository.dart';
+import '../../features/question_bank/domain/repositories/question_bank_folder_repository.dart';
+import '../../features/question_bank/domain/repositories/question_bank_session_repository.dart';
 import '../../features/library/domain/repositories/taxonomy_repository.dart';
 import '../../features/library/domain/services/taxonomy_navigation_service.dart';
 import '../../features/library/domain/services/library_service.dart';
@@ -31,6 +38,15 @@ Future<Isar> appDatabase(AppDatabaseRef ref) async {
   return bootstrap();
 }
 
+/// Provides access to durable pending sync deletions.
+@Riverpod(keepAlive: true)
+Future<SyncTombstoneRepository> syncTombstoneRepository(
+  SyncTombstoneRepositoryRef ref,
+) async {
+  final isar = await ref.watch(appDatabaseProvider.future);
+  return SyncTombstoneRepository(isar);
+}
+
 /// Provides the application's clock.
 @Riverpod(keepAlive: true)
 Clock clock(ClockRef ref) {
@@ -43,6 +59,14 @@ LearningResourceFileStorage learningResourceFileStorage(
   LearningResourceFileStorageRef ref,
 ) {
   return LearningResourceFileStorage();
+}
+
+/// Provides dedicated file storage for manually imported Question Bank sessions.
+@riverpod
+QuestionBankFileStorage questionBankFileStorage(
+  QuestionBankFileStorageRef ref,
+) {
+  return QuestionBankFileStorage();
 }
 
 /// Provides the persistent identity of this MedVault installation.
@@ -98,6 +122,7 @@ Future<LibraryService> libraryService(LibraryServiceRef ref) async {
     learningResourceRepository: learningResourceRepository,
     generateUuid: uuidGenerator.call,
     createSyncMetadata: syncMetadataFactory.call,
+    markSyncModified: syncMetadataFactory.markModified,
     now: clock.now,
   );
 }
@@ -106,14 +131,16 @@ Future<LibraryService> libraryService(LibraryServiceRef ref) async {
 @riverpod
 Future<TaxonomyRepository> taxonomyRepository(TaxonomyRepositoryRef ref) async {
   final isar = await ref.watch(appDatabaseProvider.future);
-  return IsarTaxonomyRepository(isar);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  return IsarTaxonomyRepository(isar, metadataFactory);
 }
 
 /// Provides the note repository backed by the application's Isar database.
 @riverpod
 Future<NoteRepository> noteRepository(NoteRepositoryRef ref) async {
   final isar = await ref.watch(appDatabaseProvider.future);
-  return IsarNoteRepository(isar);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  return IsarNoteRepository(isar, metadataFactory);
 }
 
 /// Provides the citation repository backed by the application's Isar database.
@@ -131,7 +158,8 @@ Future<BookmarkRepository> bookmarkRepository(
   BookmarkRepositoryRef ref,
 ) async {
   final isar = await ref.watch(appDatabaseProvider.future);
-  return IsarBookmarkRepository(isar);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  return IsarBookmarkRepository(isar, metadataFactory);
 }
 
 /// Provides the learning-resource repository backed by the application's Isar database.
@@ -140,7 +168,26 @@ Future<LearningResourceRepository> learningResourceRepository(
   LearningResourceRepositoryRef ref,
 ) async {
   final isar = await ref.watch(appDatabaseProvider.future);
-  return IsarLearningResourceRepository(isar);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  return IsarLearningResourceRepository(isar, metadataFactory);
+}
+
+/// Provides the Question Bank folder repository backed by Isar.
+@riverpod
+Future<QuestionBankFolderRepository> questionBankFolderRepository(
+  QuestionBankFolderRepositoryRef ref,
+) async {
+  final isar = await ref.watch(appDatabaseProvider.future);
+  return IsarQuestionBankFolderRepository(isar);
+}
+
+/// Provides the Question Bank session repository backed by Isar.
+@riverpod
+Future<QuestionBankSessionRepository> questionBankSessionRepository(
+  QuestionBankSessionRepositoryRef ref,
+) async {
+  final isar = await ref.watch(appDatabaseProvider.future);
+  return IsarQuestionBankSessionRepository(isar);
 }
 
 /// Provides the history repository backed by the application's Isar database.
@@ -149,7 +196,8 @@ Future<HistoryRepository> historyRepository(
   HistoryRepositoryRef ref,
 ) async {
   final isar = await ref.watch(appDatabaseProvider.future);
-  return IsarHistoryRepository(isar);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  return IsarHistoryRepository(isar, metadataFactory);
 }
 
 /// Provides the taxonomy navigation service backed by the application's
@@ -160,4 +208,21 @@ Future<TaxonomyNavigationService> taxonomyNavigationService(
 ) async {
   final taxonomyRepository = await ref.watch(taxonomyRepositoryProvider.future);
   return TaxonomyNavigationService(taxonomyRepository: taxonomyRepository);
+}
+
+/// Provides the local Isar-backed source for pending synchronization work.
+@Riverpod(keepAlive: true)
+Future<IsarLocalSyncDataSource> isarLocalSyncDataSource(
+  IsarLocalSyncDataSourceRef ref,
+) async {
+  final isar = await ref.watch(appDatabaseProvider.future);
+  final metadataFactory = await ref.watch(syncMetadataFactoryProvider.future);
+  final tombstoneRepository =
+      await ref.watch(syncTombstoneRepositoryProvider.future);
+
+  return IsarLocalSyncDataSource(
+    isar: isar,
+    metadataFactory: metadataFactory,
+    tombstoneRepository: tombstoneRepository,
+  );
 }

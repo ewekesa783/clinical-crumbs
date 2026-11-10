@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:developer' as developer;
 
 import 'package:crypto/crypto.dart';
 
@@ -12,6 +14,9 @@ import 'package:medvault_shared/medvault_shared.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/storage/learning_resource_file_storage.dart';
+import '../../../question_bank/data/models/question_bank_folder_model.dart';
+import '../../../question_bank/data/models/question_bank_session_model.dart';
+import '../../../question_bank/data/storage/question_bank_file_storage.dart';
 import '../topic_packages/prototype_html_lesson_archive_reader.dart';
 import '../../../../core/sync/sync_metadata.dart';
 import '../models/bookmark_model.dart';
@@ -22,6 +27,7 @@ import '../models/note_model.dart';
 import '../models/taxonomy_node_model.dart';
 import '../models/taxonomy_node_mapper.dart';
 import '../../domain/entities/taxonomy_node.dart';
+import '../../domain/entities/learning_resource.dart';
 
 /// Safely restores the bundled starter PDFs into a clean/default-only library.
 ///
@@ -30,12 +36,15 @@ class StarterLibraryInitializer {
   StarterLibraryInitializer({
     required Isar isar,
     required LearningResourceFileStorage fileStorage,
+    QuestionBankFileStorage? questionBankFileStorage,
     required SharedPreferences preferences,
     required SyncMetadata Function() createSyncMetadata,
     required DateTime Function() now,
     Future<Uint8List> Function()? assetLoader,
   })  : _isar = isar,
         _fileStorage = fileStorage,
+        _questionBankFileStorage =
+            questionBankFileStorage ?? QuestionBankFileStorage(),
         _preferences = preferences,
         _createSyncMetadata = createSyncMetadata,
         _now = now,
@@ -46,10 +55,13 @@ class StarterLibraryInitializer {
 
   final Isar _isar;
   final LearningResourceFileStorage _fileStorage;
+  final QuestionBankFileStorage _questionBankFileStorage;
   final SharedPreferences _preferences;
   final SyncMetadata Function() _createSyncMetadata;
   final DateTime Function() _now;
   final Future<Uint8List> Function() _assetLoader;
+
+  String? lastFailureReason;
 
   static Future<Uint8List> _loadAsset() async {
     final data = await rootBundle.load(assetPath);
@@ -108,27 +120,65 @@ class StarterLibraryInitializer {
 
     // Check every destination before writing any file.
     for (final resource in backup.resources) {
+      if (resource.isHtmlLesson) continue;
+
       try {
         final file = await _fileStorage.resolvePdf(
           'learning_resources/pdfs/${resource.uuid}.pdf',
         );
         if (await file.exists()) return false;
       } on Exception {
-        // A missing file is expected. resolvePdf throws when it is absent.
+        // A missing PDF is expected. resolvePdf throws when it is absent.
+      }
+    }
+
+    // Check Question Bank destinations before writing any starter files.
+    // Existing packages are never overwritten.
+    for (final session in backup.questionBankSessions) {
+      try {
+        final file = await _questionBankFileStorage.resolveSessionPackage(
+          session.relativeFilePath,
+        );
+        if (await file.exists()) return false;
+      } on FileSystemException {
+        // A missing package is expected for a clean initial installation.
       }
     }
 
     // Restore only after all archive, metadata, taxonomy and eligibility
     // checks have passed. Never overwrite a destination file.
-    final createdPaths = <String>[];
+    final createdFiles = <({String path, bool isHtmlLesson})>[];
+    final createdQuestionBankFiles = <String>[];
     try {
       for (final resource in backup.resources) {
-        final relativePath = await _fileStorage.restorePdf(
-          uuid: resource.uuid,
-          bytes: resource.bytes,
-        );
-        createdPaths.add(relativePath);
+        final relativePath = resource.isHtmlLesson
+            ? await _fileStorage.importHtmlLessonPackageBytes(resource.bytes)
+            : await _fileStorage.restorePdf(
+                uuid: resource.uuid,
+                bytes: resource.bytes,
+              );
+        createdFiles.add((
+          path: relativePath,
+          isHtmlLesson: resource.isHtmlLesson,
+        ));
         resource.model.relativeFilePath = relativePath;
+      }
+
+      for (final session in backup.questionBankSessions) {
+        final bytes = backup.questionBankSessionBytesByUuid[session.uuid];
+        if (bytes == null) {
+          throw StateError(
+            'Validated Question Bank package bytes are missing for ${session.uuid}.',
+          );
+        }
+
+        final relativePath =
+            await _questionBankFileStorage.restoreSessionPackage(
+          uuid: session.uuid,
+          bytes: bytes,
+        );
+        createdQuestionBankFiles.add(relativePath);
+        session.relativeFilePath = relativePath;
       }
 
       await _isar.writeTxn(() async {
@@ -138,11 +188,32 @@ class StarterLibraryInitializer {
         await _isar.learningResourceModels.putAll(
           backup.resources.map((resource) => resource.model).toList(),
         );
+        if (backup.questionBankFolders.isNotEmpty) {
+          await _isar.questionBankFolderModels.putAll(
+            backup.questionBankFolders,
+          );
+        }
+        if (backup.questionBankSessions.isNotEmpty) {
+          await _isar.questionBankSessionModels.putAll(
+            backup.questionBankSessions,
+          );
+        }
       });
     } catch (_) {
-      for (final path in createdPaths.reversed) {
+      for (final relativePath in createdQuestionBankFiles.reversed) {
         try {
-          await _fileStorage.deletePdf(path);
+          await _questionBankFileStorage.deleteSessionPackage(relativePath);
+        } catch (_) {
+          // Preserve the original failure; never delete files we didn't create.
+        }
+      }
+      for (final created in createdFiles.reversed) {
+        try {
+          if (created.isHtmlLesson) {
+            await _fileStorage.deleteHtmlLessonPackage(created.path);
+          } else {
+            await _fileStorage.deletePdf(created.path);
+          }
         } catch (_) {
           // Preserve the original failure; never delete files we didn't create.
         }
@@ -216,10 +287,14 @@ class StarterLibraryInitializer {
     Uint8List zipBytes, {
     Map<String, dynamic>? expectedManifest,
   }) async {
+    lastFailureReason = null;
     final _ValidatedBackup backup;
     try {
       backup = _validateArchive(zipBytes);
-    } catch (_) {
+    } catch (error, stackTrace) {
+      lastFailureReason = 'The downloaded archive is invalid: $error';
+      developer.log('Rejected: archive validation failed: $error',
+          name: 'ContentUpdate', error: error, stackTrace: stackTrace);
       return false;
     }
 
@@ -228,6 +303,11 @@ class StarterLibraryInitializer {
       if (actualManifest == null ||
           jsonEncode(_canonicalizeJson(actualManifest)) !=
               jsonEncode(_canonicalizeJson(expectedManifest))) {
+        lastFailureReason =
+            'The archive contents do not match the published release manifest.';
+        developer.log(
+            'Rejected: archive manifest differs from published manifest',
+            name: 'ContentUpdate');
         return false;
       }
     }
@@ -242,11 +322,20 @@ class StarterLibraryInitializer {
     if (backup.contentVersion != null &&
         installedContentVersion != null &&
         backup.contentVersion! <= installedContentVersion) {
+      lastFailureReason =
+          'The downloaded release is not newer than the installed content.';
+      developer.log(
+          'Rejected: archive content version is not newer than installed version',
+          name: 'ContentUpdate');
       return false;
     }
 
     final existingTaxonomy = await _isar.taxonomyNodeModels.where().findAll();
     if (!_taxonomyIsCompatibleForUpdate(existingTaxonomy, backup.nodes)) {
+      lastFailureReason =
+          'The release taxonomy conflicts with existing library data.';
+      developer.log('Rejected: incoming taxonomy is incompatible',
+          name: 'ContentUpdate');
       return false;
     }
 
@@ -264,6 +353,11 @@ class StarterLibraryInitializer {
     if (backup.resources.any(
       (resource) => !availableTopicUuids.contains(resource.topicUuid),
     )) {
+      lastFailureReason =
+          'A resource in this release refers to a topic that is missing from the release and your library.';
+      developer.log(
+          'Rejected: an incoming resource references a missing topic UUID',
+          name: 'ContentUpdate');
       return false;
     }
 
@@ -277,17 +371,6 @@ class StarterLibraryInitializer {
         <({_ValidatedResource incoming, LearningResourceModel existing})>[];
     final candidates = <_ValidatedResource>[];
     final matchedExistingUuids = <String>{};
-    final incomingTitleCounts = <String, int>{};
-    for (final resource in backup.resources) {
-      final titleIdentity = StarterContentLedger.resourceTitleIdentity(
-        title: resource.model.title,
-      );
-      incomingTitleCounts.update(
-        titleIdentity,
-        (count) => count + 1,
-        ifAbsent: () => 1,
-      );
-    }
 
     for (final resource in backup.resources) {
       final identity = StarterContentLedger.resourceIdentity(
@@ -297,68 +380,41 @@ class StarterLibraryInitializer {
       final titleIdentity = StarterContentLedger.resourceTitleIdentity(
         title: resource.model.title,
       );
+
       if (deletedUuids.contains(resource.uuid) ||
           deletedResourceIdentities.contains(identity) ||
           deletedResourceIdentities.contains(titleIdentity)) {
         continue;
       }
 
-      final existing = existingResourcesByUuid[resource.uuid];
-      if (existing != null) {
+      final existingWithSameUuid = existingResourcesByUuid[resource.uuid];
+      if (existingWithSameUuid != null) {
         if (knownResourceUuids.contains(resource.uuid)) {
-          toReplace.add((incoming: resource, existing: existing));
-          matchedExistingUuids.add(existing.uuid);
+          toReplace.add((
+            incoming: resource,
+            existing: existingWithSameUuid,
+          ));
+          matchedExistingUuids.add(existingWithSameUuid.uuid);
         }
         // Never claim an existing local resource by UUID alone.
         continue;
       }
 
-      var nameMatches = existingResources
-          .where(
-            (candidate) =>
-                knownResourceUuids.contains(candidate.uuid) &&
-                !matchedExistingUuids.contains(candidate.uuid) &&
-                StarterContentLedger.resourceIdentity(
-                      title: candidate.title,
-                      topicUuid: candidate.topicUuid,
-                    ) ==
-                    identity,
-          )
-          .toList();
+      final normalizedTitle = resource.model.title.trim().toLowerCase();
+      LearningResourceModel? titleMatch;
 
-      if (nameMatches.isEmpty) {
-        final titleMatches = existingResources
-            .where(
-              (candidate) =>
-                  knownResourceUuids.contains(candidate.uuid) &&
-                  !matchedExistingUuids.contains(candidate.uuid) &&
-                  StarterContentLedger.resourceTitleIdentity(
-                        title: candidate.title,
-                      ) ==
-                      titleIdentity,
-            )
-            .toList();
+      for (final existing in existingResources) {
+        if (matchedExistingUuids.contains(existing.uuid)) continue;
 
-        if (titleMatches.length > 1) {
-          return false;
-        }
-        if (titleMatches.length == 1) {
-          if ((incomingTitleCounts[titleIdentity] ?? 0) != 1) {
-            // The incoming release has ambiguous titles. Do not guess which
-            // existing resource should be replaced.
-            return false;
-          }
-          nameMatches = titleMatches;
+        if (existing.title.trim().toLowerCase() == normalizedTitle) {
+          titleMatch = existing;
+          break;
         }
       }
 
-      if (nameMatches.length > 1) {
-        return false;
-      }
-      if (nameMatches.length == 1) {
-        final match = nameMatches.single;
-        toReplace.add((incoming: resource, existing: match));
-        matchedExistingUuids.add(match.uuid);
+      if (titleMatch != null) {
+        toReplace.add((incoming: resource, existing: titleMatch));
+        matchedExistingUuids.add(titleMatch.uuid);
       } else {
         candidates.add(resource);
       }
@@ -379,8 +435,275 @@ class StarterLibraryInitializer {
       toInstall.add(resource);
     }
 
+    // Reconcile Question Bank content without removing local papers.
+    // Local UUIDs remain the durable identities used by saved progress.
+    final existingQuestionBankFolders =
+        await _isar.questionBankFolderModels.where().findAll();
+    final existingQuestionBankSessions =
+        await _isar.questionBankSessionModels.where().findAll();
+
+    final existingFoldersByUuid = {
+      for (final folder in existingQuestionBankFolders) folder.uuid: folder,
+    };
+    final existingSessionsByUuid = {
+      for (final session in existingQuestionBankSessions) session.uuid: session,
+    };
+
+    final matchedExistingSessionUuids = <String>{};
+    final matchedQuestionBankSessions = <({
+      QuestionBankSessionModel incoming,
+      QuestionBankSessionModel existing
+    })>[];
+    final newQuestionBankSessions = <QuestionBankSessionModel>[];
+
+    for (final incoming in backup.questionBankSessions) {
+      QuestionBankSessionModel? existing =
+          existingSessionsByUuid[incoming.uuid];
+
+      if (existing == null) {
+        final titleKey = _normalizeQuestionBankIdentity(incoming.title);
+        final candidates = existingQuestionBankSessions
+            .where(
+              (session) =>
+                  _normalizeQuestionBankIdentity(session.title) == titleKey,
+            )
+            .toList();
+
+        if (candidates.length > 1) {
+          lastFailureReason =
+              'A Question Bank paper title matches multiple installed papers. No changes were made.';
+          return false;
+        }
+
+        if (candidates.length == 1) {
+          existing = candidates.single;
+        }
+      }
+
+      if (existing == null) {
+        newQuestionBankSessions.add(incoming);
+        continue;
+      }
+
+      if (!matchedExistingSessionUuids.add(existing.uuid)) {
+        lastFailureReason =
+            'Multiple incoming Question Bank papers match the same installed paper. No changes were made.';
+        return false;
+      }
+
+      matchedQuestionBankSessions.add((
+        incoming: incoming,
+        existing: existing,
+      ));
+    }
+
+    final incomingFoldersByUuid = {
+      for (final folder in backup.questionBankFolders) folder.uuid: folder,
+    };
+    final incomingFolderToLocalUuid = <String, String>{};
+    final claimedExistingFolderUuids = <String>{};
+    final resolvingFolderUuids = <String>{};
+    final newQuestionBankFolders = <QuestionBankFolderModel>[];
+    final updatedQuestionBankFolders = <QuestionBankFolderModel>[];
+
+    QuestionBankFolderModel? resolveIncomingFolder(String incomingUuid) {
+      final alreadyMapped = incomingFolderToLocalUuid[incomingUuid];
+      if (alreadyMapped != null) {
+        return existingFoldersByUuid[alreadyMapped] ??
+            newQuestionBankFolders.firstWhere(
+              (folder) => folder.uuid == alreadyMapped,
+            );
+      }
+
+      if (!resolvingFolderUuids.add(incomingUuid)) {
+        throw StateError(
+            'A cycle was found while reconciling Question Bank folders.');
+      }
+
+      final incoming = incomingFoldersByUuid[incomingUuid];
+      if (incoming == null) {
+        throw StateError('An incoming Question Bank folder is missing.');
+      }
+
+      final mappedParentUuid = incoming.parentUuid == null
+          ? null
+          : resolveIncomingFolder(incoming.parentUuid!)!.uuid;
+
+      QuestionBankFolderModel? existing = existingFoldersByUuid[incoming.uuid];
+
+      if (existing == null) {
+        final sameName = existingQuestionBankFolders
+            .where(
+              (folder) =>
+                  folder.parentUuid == mappedParentUuid &&
+                  _normalizeQuestionBankIdentity(folder.name) ==
+                      _normalizeQuestionBankIdentity(incoming.name),
+            )
+            .toList();
+
+        if (sameName.length > 1) {
+          throw StateError(
+            'The Question Bank folder "${incoming.name}" matches multiple installed folders under the same parent.',
+          );
+        }
+
+        if (sameName.length == 1) {
+          existing = sameName.single;
+        }
+      }
+
+      // A renamed folder with a changed UUID can still be identified using
+      // matched papers anywhere in its incoming descendant hierarchy.
+      if (existing == null) {
+        final evidencedFolderUuids = <String>{};
+
+        for (final match in matchedQuestionBankSessions) {
+          var incomingAncestorUuid = match.incoming.folderUuid;
+          final visitedIncomingUuids = <String>{};
+
+          while (visitedIncomingUuids.add(incomingAncestorUuid)) {
+            if (incomingAncestorUuid == incomingUuid) {
+              break;
+            }
+
+            final ancestor = incomingFoldersByUuid[incomingAncestorUuid];
+            if (ancestor?.parentUuid == null) {
+              incomingAncestorUuid = '';
+              break;
+            }
+
+            incomingAncestorUuid = ancestor!.parentUuid!;
+          }
+
+          if (incomingAncestorUuid != incomingUuid) {
+            continue;
+          }
+
+          var existingAncestorUuid = match.existing.folderUuid;
+          final visitedExistingUuids = <String>{};
+
+          while (visitedExistingUuids.add(existingAncestorUuid)) {
+            final candidate = existingFoldersByUuid[existingAncestorUuid];
+
+            if (candidate == null) {
+              break;
+            }
+
+            if (candidate.parentUuid == mappedParentUuid) {
+              evidencedFolderUuids.add(candidate.uuid);
+              break;
+            }
+
+            if (candidate.parentUuid == null) {
+              break;
+            }
+
+            existingAncestorUuid = candidate.parentUuid!;
+          }
+        }
+
+        if (evidencedFolderUuids.length > 1) {
+          throw StateError(
+            'The renamed Question Bank folder "${incoming.name}" has conflicting paper matches.',
+          );
+        }
+
+        if (evidencedFolderUuids.length == 1) {
+          existing = existingFoldersByUuid[evidencedFolderUuids.single];
+        }
+      }
+
+      if (existing != null) {
+        if (!claimedExistingFolderUuids.add(existing.uuid)) {
+          throw StateError(
+            'Multiple incoming Question Bank folders match the same installed folder.',
+          );
+        }
+
+        incomingFolderToLocalUuid[incomingUuid] = existing.uuid;
+
+        final unchanged = existing.parentUuid == mappedParentUuid &&
+            existing.name == incoming.name &&
+            existing.sortOrder == incoming.sortOrder &&
+            existing.createdAt == incoming.createdAt &&
+            existing.updatedAt == incoming.updatedAt;
+
+        if (!unchanged) {
+          updatedQuestionBankFolders.add(
+            QuestionBankFolderModel()
+              ..id = existing.id
+              ..uuid = existing.uuid
+              ..parentUuid = mappedParentUuid
+              ..name = incoming.name
+              ..sortOrder = incoming.sortOrder
+              ..createdAt = incoming.createdAt
+              ..updatedAt = incoming.updatedAt,
+          );
+        }
+      } else {
+        final created = QuestionBankFolderModel()
+          ..uuid = incoming.uuid
+          ..parentUuid = mappedParentUuid
+          ..name = incoming.name
+          ..sortOrder = incoming.sortOrder
+          ..createdAt = incoming.createdAt
+          ..updatedAt = incoming.updatedAt;
+
+        newQuestionBankFolders.add(created);
+        incomingFolderToLocalUuid[incomingUuid] = created.uuid;
+      }
+
+      resolvingFolderUuids.remove(incomingUuid);
+      return existing ??
+          newQuestionBankFolders.firstWhere(
+            (folder) => folder.uuid == incomingFolderToLocalUuid[incomingUuid],
+          );
+    }
+
+    try {
+      for (final folder in backup.questionBankFolders) {
+        resolveIncomingFolder(folder.uuid);
+      }
+    } catch (error) {
+      lastFailureReason =
+          'Question Bank folders could not be reconciled safely: $error';
+      return false;
+    }
+
+    for (final match in matchedQuestionBankSessions) {
+      if (!incomingFolderToLocalUuid.containsKey(match.incoming.folderUuid)) {
+        lastFailureReason =
+            'An updated Question Bank paper refers to a folder that could not be reconciled.';
+        return false;
+      }
+    }
+
+    for (final session in newQuestionBankSessions) {
+      if (!incomingFolderToLocalUuid.containsKey(session.folderUuid)) {
+        lastFailureReason =
+            'A new Question Bank paper refers to a folder that could not be reconciled.';
+        return false;
+      }
+    }
+
+    final existingSessionPaths = {
+      for (final session in existingQuestionBankSessions)
+        session.relativeFilePath: session.uuid,
+    };
+
+    for (final session in newQuestionBankSessions) {
+      final pathOwner = existingSessionPaths[session.relativeFilePath];
+      if (pathOwner != null && pathOwner != session.uuid) {
+        lastFailureReason =
+            'A Question Bank package path is already assigned to another installed paper.';
+        return false;
+      }
+    }
+
     final createdPaths = <String>[];
     final replacedPdfs = <({String path, Uint8List bytes})>[];
+    final createdQuestionBankPaths = <String>[];
+    final retiredQuestionBankPaths = <String>[];
     final oldMetadata = <({
       LearningResourceModel model,
       String topicUuid,
@@ -388,7 +711,8 @@ class StarterLibraryInitializer {
       String originalFileName,
       String relativeFilePath,
       int fileSizeBytes,
-      DateTime importedAt
+      DateTime importedAt,
+      String? provenance
     })>[];
     try {
       for (final resource in toInstall) {
@@ -405,6 +729,25 @@ class StarterLibraryInitializer {
       for (final replacement in toReplace) {
         final incoming = replacement.incoming;
         final existing = replacement.existing;
+
+        // Changed UUIDs are genuine replacements. Prepare the incoming
+        // resource under its own UUID without modifying the old record.
+        if (incoming.uuid != existing.uuid) {
+          final newPath = incoming.isHtmlLesson
+              ? await _fileStorage.importHtmlLessonPackageBytes(
+                  incoming.bytes,
+                )
+              : await _fileStorage.restorePdf(
+                  uuid: incoming.uuid,
+                  bytes: incoming.bytes,
+                );
+
+          createdPaths.add(newPath);
+          incoming.model.relativeFilePath = newPath;
+          continue;
+        }
+
+        // Same-UUID updates retain their existing behavior.
         final oldPath = existing.relativeFilePath;
 
         oldMetadata.add((
@@ -415,18 +758,37 @@ class StarterLibraryInitializer {
           relativeFilePath: existing.relativeFilePath,
           fileSizeBytes: existing.fileSizeBytes,
           importedAt: existing.importedAt,
+          provenance: existing.provenance,
         ));
 
+        final oldIsHtmlLesson = _isHtmlLessonPath(oldPath);
+
         if (incoming.isHtmlLesson) {
-          final oldFile = await _fileStorage.resolveHtmlLessonPackage(oldPath);
-          final oldBytes = await oldFile.readAsBytes();
-          if (!_bytesEqual(oldBytes, incoming.bytes)) {
+          if (oldIsHtmlLesson) {
+            final oldFile =
+                await _fileStorage.resolveHtmlLessonPackage(oldPath);
+            final oldBytes = await oldFile.readAsBytes();
+            if (!_bytesEqual(oldBytes, incoming.bytes)) {
+              final newPath = await _fileStorage.importHtmlLessonPackageBytes(
+                incoming.bytes,
+              );
+              createdPaths.add(newPath);
+              existing.relativeFilePath = newPath;
+            }
+          } else {
             final newPath = await _fileStorage.importHtmlLessonPackageBytes(
               incoming.bytes,
             );
             createdPaths.add(newPath);
             existing.relativeFilePath = newPath;
           }
+        } else if (oldIsHtmlLesson) {
+          final newPath = await _fileStorage.restorePdf(
+            uuid: existing.uuid,
+            bytes: incoming.bytes,
+          );
+          createdPaths.add(newPath);
+          existing.relativeFilePath = newPath;
         } else {
           final oldFile = await _fileStorage.resolvePdf(oldPath);
           final oldBytes = Uint8List.fromList(await oldFile.readAsBytes());
@@ -443,7 +805,74 @@ class StarterLibraryInitializer {
           ..topicUuid = incoming.topicUuid
           ..title = incoming.model.title
           ..originalFileName = incoming.model.originalFileName
-          ..fileSizeBytes = incoming.bytes.length;
+          ..fileSizeBytes = incoming.bytes.length
+          ..provenance = LearningResourceProvenance.published.name;
+      }
+
+      final updatedQuestionBankSessions = <QuestionBankSessionModel>[];
+
+      for (final match in matchedQuestionBankSessions) {
+        final incoming = match.incoming;
+        final existing = match.existing;
+        final incomingBytes =
+            backup.questionBankSessionBytesByUuid[incoming.uuid];
+
+        if (incomingBytes == null) {
+          throw StateError(
+            'Validated Question Bank package bytes are missing for ${incoming.uuid}.',
+          );
+        }
+
+        var packageChanged = true;
+        try {
+          final oldBytes =
+              await _questionBankFileStorage.readSessionPackageBytes(
+            existing.relativeFilePath,
+          );
+          packageChanged = !_bytesEqual(oldBytes, incomingBytes);
+        } catch (_) {
+          // A missing or unreadable old package is repaired from the release.
+        }
+
+        var relativePath = existing.relativeFilePath;
+        if (packageChanged) {
+          relativePath =
+              await _questionBankFileStorage.importSessionPackageBytes(
+            incomingBytes,
+          );
+          createdQuestionBankPaths.add(relativePath);
+          retiredQuestionBankPaths.add(existing.relativeFilePath);
+        }
+
+        updatedQuestionBankSessions.add(
+          QuestionBankSessionModel()
+            ..id = existing.id
+            ..uuid = existing.uuid
+            ..folderUuid = incomingFolderToLocalUuid[incoming.folderUuid]!
+            ..title = incoming.title
+            ..originalFileName = incoming.originalFileName
+            ..relativeFilePath = relativePath
+            ..fileSizeBytes = incoming.fileSizeBytes
+            ..importedAt = existing.importedAt,
+        );
+      }
+
+      for (final session in newQuestionBankSessions) {
+        session.folderUuid = incomingFolderToLocalUuid[session.folderUuid]!;
+        final bytes = backup.questionBankSessionBytesByUuid[session.uuid];
+        if (bytes == null) {
+          throw StateError(
+            'Validated Question Bank package bytes are missing for ${session.uuid}.',
+          );
+        }
+
+        final relativePath =
+            await _questionBankFileStorage.restoreSessionPackage(
+          uuid: session.uuid,
+          bytes: bytes,
+        );
+        createdQuestionBankPaths.add(relativePath);
+        session.relativeFilePath = relativePath;
       }
 
       await _isar.writeTxn(() async {
@@ -455,13 +884,87 @@ class StarterLibraryInitializer {
             toInstall.map((resource) => resource.model).toList(),
           );
         }
-        if (toReplace.isNotEmpty) {
-          await _isar.learningResourceModels.putAll(
-            toReplace.map((replacement) => replacement.existing).toList(),
+
+        for (final replacement in toReplace) {
+          final incoming = replacement.incoming;
+          final existing = replacement.existing;
+
+          if (incoming.uuid == existing.uuid) {
+            await _isar.learningResourceModels.put(existing);
+            continue;
+          }
+
+          final oldUuid = existing.uuid;
+          final newUuid = incoming.uuid;
+
+          // Move all bookmarks without changing their IDs or user metadata.
+          final oldBookmarks = await _isar.bookmarkModels
+              .filter()
+              .noteUuidEqualTo(oldUuid)
+              .findAll();
+          for (final bookmark in oldBookmarks) {
+            bookmark.noteUuid = newUuid;
+          }
+          if (oldBookmarks.isNotEmpty) {
+            await _isar.bookmarkModels.putAll(oldBookmarks);
+          }
+
+          // Preserve the most recently viewed history entry and its progress.
+          final oldHistory = await _isar.historyModels.getByNoteUuid(oldUuid);
+          final newHistory = await _isar.historyModels.getByNoteUuid(newUuid);
+
+          if (oldHistory != null && newHistory == null) {
+            oldHistory.noteUuid = newUuid;
+            await _isar.historyModels.put(oldHistory);
+          } else if (oldHistory != null && newHistory != null) {
+            if (oldHistory.viewedAt.isAfter(newHistory.viewedAt)) {
+              await _isar.historyModels.delete(newHistory.id);
+              oldHistory.noteUuid = newUuid;
+              await _isar.historyModels.put(oldHistory);
+            } else {
+              await _isar.historyModels.delete(oldHistory.id);
+            }
+          }
+
+          // Remove the old resource record and install the incoming UUID.
+          await _isar.learningResourceModels.delete(existing.id);
+          await _isar.learningResourceModels.put(incoming.model);
+        }
+
+        if (updatedQuestionBankFolders.isNotEmpty) {
+          await _isar.questionBankFolderModels.putAll(
+            updatedQuestionBankFolders,
+          );
+        }
+        if (newQuestionBankFolders.isNotEmpty) {
+          await _isar.questionBankFolderModels.putAll(
+            newQuestionBankFolders,
+          );
+        }
+        if (updatedQuestionBankSessions.isNotEmpty) {
+          await _isar.questionBankSessionModels.putAll(
+            updatedQuestionBankSessions,
+          );
+        }
+        if (newQuestionBankSessions.isNotEmpty) {
+          await _isar.questionBankSessionModels.putAll(
+            newQuestionBankSessions,
           );
         }
       });
-    } catch (_) {
+    } catch (error, stackTrace) {
+      lastFailureReason =
+          'The library could not save the updated content: $error';
+      developer.log('Content installation failed: $error',
+          name: 'ContentUpdate', error: error, stackTrace: stackTrace);
+      for (final relativePath in createdQuestionBankPaths.reversed) {
+        try {
+          await _questionBankFileStorage.deleteSessionPackage(relativePath);
+        } catch (_) {
+          // Preserve the original failure and continue other rollbacks.
+        }
+      }
+
       // Restore any PDF bytes changed before the database transaction failed.
       for (final replacement in replacedPdfs.reversed) {
         try {
@@ -482,7 +985,8 @@ class StarterLibraryInitializer {
           ..originalFileName = previous.originalFileName
           ..relativeFilePath = previous.relativeFilePath
           ..fileSizeBytes = previous.fileSizeBytes
-          ..importedAt = previous.importedAt;
+          ..importedAt = previous.importedAt
+          ..provenance = previous.provenance;
       }
       try {
         if (oldMetadata.isNotEmpty) {
@@ -510,26 +1014,50 @@ class StarterLibraryInitializer {
       return false;
     }
 
-    // Delete old HTML packages only when a replacement changed the path.
-    for (final replacement in toReplace) {
-      if (!replacement.incoming.isHtmlLesson) continue;
-      final previous = oldMetadata.firstWhere(
-        (previous) => previous.model.uuid == replacement.existing.uuid,
-      );
-      if (replacement.existing.relativeFilePath == previous.relativeFilePath) {
-        continue;
-      }
+    // Retire replaced Question Bank packages only after the records commit.
+    for (final relativePath in retiredQuestionBankPaths) {
       try {
-        await _fileStorage.deleteHtmlLessonPackage(previous.relativeFilePath);
+        await _questionBankFileStorage.deleteSessionPackage(relativePath);
       } catch (_) {
-        // The updated resource remains usable; orphan cleanup can happen later.
+        // The new package is already committed; an orphan can be cleaned later.
+      }
+    }
+
+    // Retire old managed files only after the replacement records commit.
+    for (final replacement in toReplace) {
+      final incoming = replacement.incoming;
+      final existing = replacement.existing;
+
+      final previousPath = incoming.uuid != existing.uuid
+          ? existing.relativeFilePath
+          : oldMetadata
+              .firstWhere(
+                (previous) => previous.model.uuid == existing.uuid,
+              )
+              .relativeFilePath;
+
+      final currentPath = incoming.uuid != existing.uuid
+          ? incoming.model.relativeFilePath
+          : existing.relativeFilePath;
+
+      if (currentPath == previousPath) continue;
+
+      try {
+        if (_isHtmlLessonPath(previousPath)) {
+          await _fileStorage.deleteHtmlLessonPackage(previousPath);
+        } else {
+          await _fileStorage.deletePdf(previousPath);
+        }
+      } catch (_) {
+        // The replacement remains usable; orphan cleanup can happen later.
       }
     }
 
     try {
-      // Register only resources installed or replaced under established
-      // starter ownership. Keep local UUIDs stable when published UUIDs change.
+      // Retire replaced UUIDs; only the incoming UUID remains registered.
+      final retiredUuids = <String>{};
       final identitiesByUuid = <String, String>{};
+
       for (final resource in toInstall) {
         if (deletedUuids.contains(resource.uuid)) continue;
         identitiesByUuid[resource.uuid] = StarterContentLedger.resourceIdentity(
@@ -537,18 +1065,27 @@ class StarterLibraryInitializer {
           topicUuid: resource.topicUuid,
         );
       }
+
       for (final replacement in toReplace) {
         final incoming = replacement.incoming;
+        final existing = replacement.existing;
         final identity = StarterContentLedger.resourceIdentity(
           title: incoming.model.title,
           topicUuid: incoming.topicUuid,
         );
-        identitiesByUuid[replacement.existing.uuid] = identity;
+
+        if (incoming.uuid != existing.uuid) {
+          retiredUuids.add(existing.uuid);
+        }
+
         if (!deletedUuids.contains(incoming.uuid)) {
           identitiesByUuid[incoming.uuid] = identity;
         }
       }
 
+      if (retiredUuids.isNotEmpty) {
+        await ledger.retireReplacedBundledResources(retiredUuids);
+      }
       await ledger.registerBundledResourceIdentities(identitiesByUuid);
     } catch (_) {
       // Content is installed; do not undo it if ledger persistence fails.
@@ -563,6 +1100,10 @@ class StarterLibraryInitializer {
     }
 
     return true;
+  }
+
+  String _normalizeQuestionBankIdentity(String value) {
+    return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   }
 
   bool _bytesEqual(List<int> left, List<int> right) {
@@ -603,7 +1144,9 @@ class StarterLibraryInitializer {
         await _isar.citationModels.count() == 0 &&
         await _isar.bookmarkModels.count() == 0 &&
         await _isar.historyModels.count() == 0 &&
-        await _isar.learningResourceModels.count() == 0;
+        await _isar.learningResourceModels.count() == 0 &&
+        await _isar.questionBankFolderModels.count() == 0 &&
+        await _isar.questionBankSessionModels.count() == 0;
   }
 
   bool _taxonomyIsCompatible(
@@ -850,6 +1393,43 @@ class StarterLibraryInitializer {
     return parsedContentVersion;
   }
 
+  void _validateQuestionBankSessionArchive(
+    Uint8List bytes,
+    String archivePath,
+  ) {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final seenPaths = <String>{};
+    var hasEntryPoint = false;
+
+    for (final entry in archive.files) {
+      if (!entry.isFile) continue;
+
+      final name = entry.name;
+      if (name.startsWith('/') ||
+          name.contains(r'\') ||
+          name.split('/').any(
+                (segment) =>
+                    segment.isEmpty || segment == '.' || segment == '..',
+              ) ||
+          !seenPaths.add(name)) {
+        throw FormatException(
+          'Invalid or duplicate file in Question Bank package: $archivePath',
+        );
+      }
+
+      final normalized = name.toLowerCase();
+      if (normalized == 'index.html' || normalized == 'preview/index.html') {
+        hasEntryPoint = true;
+      }
+    }
+
+    if (!hasEntryPoint) {
+      throw FormatException(
+        'Question Bank package has no supported HTML entry point: $archivePath',
+      );
+    }
+  }
+
   _ValidatedBackup _validateArchive(Uint8List bytes) {
     final archive = ZipDecoder().decodeBytes(bytes);
     final files = <String, ArchiveFile>{};
@@ -983,7 +1563,8 @@ class StarterLibraryInitializer {
         ..originalFileName = fileName
         ..relativeFilePath = ''
         ..fileSizeBytes = fileSize
-        ..importedAt = importedAt;
+        ..importedAt = importedAt
+        ..provenance = LearningResourceProvenance.published.name;
 
       resources.add(
         _ValidatedResource(
@@ -995,6 +1576,183 @@ class StarterLibraryInitializer {
           model: model,
         ),
       );
+    }
+
+    final questionBankFolders = <QuestionBankFolderModel>[];
+    final questionBankSessions = <QuestionBankSessionModel>[];
+    final questionBankSessionBytesByUuid = <String, Uint8List>{};
+    final questionBankArchivePaths = <String>{};
+
+    const foldersPath = 'question-bank/folders.json';
+    const sessionsPath = 'question-bank/sessions.json';
+    final hasFolders = files.containsKey(foldersPath);
+    final hasSessions = files.containsKey(sessionsPath);
+
+    if (hasFolders != hasSessions) {
+      throw const FormatException(
+        'Question Bank folders and sessions metadata must be provided together.',
+      );
+    }
+
+    if (hasFolders) {
+      final decodedFolders = jsonDecode(
+        utf8.decode(files[foldersPath]!.content as List<int>),
+      );
+      final decodedSessions = jsonDecode(
+        utf8.decode(files[sessionsPath]!.content as List<int>),
+      );
+
+      if (decodedFolders is! List || decodedSessions is! List) {
+        throw const FormatException('Invalid Question Bank metadata.');
+      }
+
+      final folderUuids = <String>{};
+      final folderParents = <String, String?>{};
+
+      for (final value in decodedFolders) {
+        if (value is! Map) {
+          throw const FormatException('Invalid Question Bank folder entry.');
+        }
+
+        final item = Map<String, dynamic>.from(value);
+        final uuid = item['uuid'];
+        final parentUuid = item['parentUuid'];
+        final name = item['name'];
+        final sortOrder = item['sortOrder'];
+        final createdAtValue = item['createdAt'];
+        final updatedAtValue = item['updatedAt'];
+
+        if (uuid is! String ||
+            !RegExp(
+              r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+              r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+            ).hasMatch(uuid) ||
+            (parentUuid != null &&
+                (parentUuid is! String ||
+                    !RegExp(
+                      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+                      r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+                    ).hasMatch(parentUuid))) ||
+            name is! String ||
+            name.trim().isEmpty ||
+            sortOrder is! int ||
+            createdAtValue is! String ||
+            updatedAtValue is! String ||
+            DateTime.tryParse(createdAtValue) == null ||
+            DateTime.tryParse(updatedAtValue) == null ||
+            !folderUuids.add(uuid.toLowerCase())) {
+          throw const FormatException(
+            'Invalid or duplicate Question Bank folder metadata.',
+          );
+        }
+
+        folderParents[uuid.toLowerCase()] = parentUuid?.toLowerCase();
+
+        questionBankFolders.add(
+          QuestionBankFolderModel()
+            ..uuid = uuid
+            ..parentUuid = parentUuid as String?
+            ..name = name
+            ..sortOrder = sortOrder
+            ..createdAt = DateTime.parse(createdAtValue)
+            ..updatedAt = DateTime.parse(updatedAtValue),
+        );
+      }
+
+      for (final entry in folderParents.entries) {
+        final parent = entry.value;
+        if (parent != null && !folderUuids.contains(parent)) {
+          throw const FormatException(
+            'Question Bank folder references a missing parent.',
+          );
+        }
+
+        final visited = <String>{};
+        String? current = entry.key;
+        while (current != null) {
+          if (!visited.add(current)) {
+            throw const FormatException(
+              'Question Bank folder hierarchy contains a cycle.',
+            );
+          }
+          current = folderParents[current];
+        }
+      }
+
+      final sessionUuids = <String>{};
+      final sessionPaths = <String>{};
+
+      for (final value in decodedSessions) {
+        if (value is! Map) {
+          throw const FormatException('Invalid Question Bank session entry.');
+        }
+
+        final item = Map<String, dynamic>.from(value);
+        final uuid = item['uuid'];
+        final folderUuid = item['folderUuid'];
+        final title = item['title'];
+        final originalFileName = item['originalFileName'];
+        final fileSizeBytes = item['fileSizeBytes'];
+        final importedAtValue = item['importedAt'];
+        final archivePath = item['archivePath'];
+
+        if (uuid is! String ||
+            !RegExp(
+              r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+              r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+            ).hasMatch(uuid) ||
+            folderUuid is! String ||
+            !folderUuids.contains(folderUuid.toLowerCase()) ||
+            title is! String ||
+            title.trim().isEmpty ||
+            originalFileName is! String ||
+            originalFileName.trim().isEmpty ||
+            originalFileName.contains('/') ||
+            originalFileName.contains(r'\') ||
+            fileSizeBytes is! int ||
+            fileSizeBytes <= 0 ||
+            importedAtValue is! String ||
+            DateTime.tryParse(importedAtValue) == null ||
+            archivePath != 'question-bank/files/$uuid.zip' ||
+            !sessionUuids.add(uuid.toLowerCase()) ||
+            !sessionPaths.add(archivePath)) {
+          throw const FormatException(
+            'Invalid or duplicate Question Bank session metadata.',
+          );
+        }
+
+        final packageFile = files[archivePath];
+        if (packageFile == null) {
+          throw const FormatException(
+            'A Question Bank session package is missing.',
+          );
+        }
+
+        final packageBytes = Uint8List.fromList(
+          packageFile.content as List<int>,
+        );
+        if (packageBytes.length != fileSizeBytes) {
+          throw const FormatException(
+            'Question Bank session package size does not match its metadata.',
+          );
+        }
+
+        _validateQuestionBankSessionArchive(packageBytes, archivePath);
+
+        questionBankSessionBytesByUuid[uuid] = packageBytes;
+        questionBankArchivePaths.add(archivePath);
+
+        questionBankSessions.add(
+          QuestionBankSessionModel()
+            ..uuid = uuid
+            ..folderUuid = folderUuid
+            ..title = title
+            ..originalFileName = originalFileName
+            ..relativeFilePath = 'question_bank/sessions/$uuid.zip'
+            ..fileSizeBytes = fileSizeBytes
+            ..importedAt = DateTime.parse(importedAtValue),
+        );
+      }
     }
 
     ContentVersion? contentVersion;
@@ -1011,6 +1769,9 @@ class StarterLibraryInitializer {
     final expectedArchivePaths = {
       ...requiredPaths,
       ...seenPaths,
+      ...questionBankArchivePaths,
+      if (hasFolders) 'question-bank/folders.json',
+      if (hasSessions) 'question-bank/sessions.json',
       if (files.containsKey('content-manifest.json')) 'content-manifest.json',
     };
     if (files.keys.toSet().difference(expectedArchivePaths).isNotEmpty ||
@@ -1037,6 +1798,9 @@ class StarterLibraryInitializer {
       packVersion: pack.manifest.version,
       contentVersion: contentVersion,
       contentManifest: contentManifest,
+      questionBankFolders: questionBankFolders,
+      questionBankSessions: questionBankSessions,
+      questionBankSessionBytesByUuid: questionBankSessionBytesByUuid,
     );
   }
 }
@@ -1049,6 +1813,9 @@ class _ValidatedBackup {
     required this.packVersion,
     required this.contentVersion,
     required this.contentManifest,
+    required this.questionBankFolders,
+    required this.questionBankSessions,
+    required this.questionBankSessionBytesByUuid,
   });
 
   final List<CurriculumPackTaxonomyNode> nodes;
@@ -1057,6 +1824,9 @@ class _ValidatedBackup {
   final int packVersion;
   final ContentVersion? contentVersion;
   final Map<String, dynamic>? contentManifest;
+  final List<QuestionBankFolderModel> questionBankFolders;
+  final List<QuestionBankSessionModel> questionBankSessions;
+  final Map<String, Uint8List> questionBankSessionBytesByUuid;
 }
 
 class _ValidatedResource {
@@ -1075,4 +1845,9 @@ class _ValidatedResource {
   final String archivePath;
   final bool isHtmlLesson;
   final LearningResourceModel model;
+}
+
+bool _isHtmlLessonPath(String path) {
+  final normalized = path.replaceAll(r'\\', '/').toLowerCase();
+  return normalized.startsWith('learning_resources/html_lessons/');
 }

@@ -33,3 +33,6 @@ startup-experiment-backup-*/
 # Python caches
 __pycache__/
 *.py[cod]
+
+# Local backend credentials
+secrets.json

@@ -34,6 +34,12 @@ class IsarCitationRepository implements CitationRepository {
   }
 
   @override
+  Future<List<Citation>> getAll() async {
+    final models = await _isar.citationModels.where().findAll();
+    return models.map(CitationMapper.toDomain).toList();
+  }
+
+  @override
   Future<List<Citation>> getByUuids(List<String> uuids) async {
     // Order- and multiplicity-preserving: for each requested UUID (in
     // order, including repeats), look up the citation individually and

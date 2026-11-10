@@ -22,6 +22,9 @@ import 'package:medvault_app/features/library/data/models/history_model.dart';
 import 'package:medvault_app/features/library/data/models/learning_resource_model.dart';
 import 'package:medvault_app/features/library/data/models/note_model.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_model.dart';
+import 'package:medvault_app/features/question_bank/data/models/question_bank_folder_model.dart';
+import 'package:medvault_app/features/question_bank/data/models/question_bank_session_model.dart';
+import 'package:medvault_app/features/question_bank/data/storage/question_bank_file_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FailOnPdfRestoreStorage extends LearningResourceFileStorage {
@@ -250,6 +253,7 @@ void main() {
     List<int>? lessonPackageBytes,
     String? lessonUuid,
     String? lessonTopicUuid,
+    String? sourceResourceUuid,
   }) {
     final decoded = ZipDecoder().decodeBytes(
       buildVersionedArchive(contentVersion: contentVersion),
@@ -262,7 +266,12 @@ void main() {
     final metadata = jsonDecode(
       utf8.decode(files['resources/metadata.json']!.content as List<int>),
     ) as List<dynamic>;
-    final resource = metadata.first as Map<String, dynamic>;
+    final resource = (sourceResourceUuid == null
+        ? metadata.first
+        : metadata.firstWhere(
+            (entry) =>
+                (entry as Map<String, dynamic>)['uuid'] == sourceResourceUuid,
+          )) as Map<String, dynamic>;
     final originalUuid = resource['uuid'] as String;
     final topicUuid = lessonTopicUuid ?? (resource['topicUuid'] as String);
     final oldPath = resource['archivePath'] as String;
@@ -324,6 +333,52 @@ void main() {
     return Uint8List.fromList(ZipEncoder().encode(output));
   }
 
+  Uint8List buildVersionedArchiveWithQuestionBank({
+    required Object contentVersion,
+    required List<Map<String, dynamic>> folders,
+    required List<Map<String, dynamic>> sessions,
+    required Map<String, Uint8List> packages,
+  }) {
+    final decoded = ZipDecoder().decodeBytes(
+      buildVersionedArchive(contentVersion: contentVersion),
+    );
+
+    final output = Archive();
+    for (final file in decoded.files) {
+      if (file.isFile && !file.name.startsWith('question-bank/')) {
+        final bytes = file.content as List<int>;
+        output.addFile(ArchiveFile(file.name, bytes.length, bytes));
+      }
+    }
+
+    void addJson(String archivePath, Object value) {
+      final bytes = utf8.encode(jsonEncode(value));
+      output.addFile(ArchiveFile(archivePath, bytes.length, bytes));
+    }
+
+    addJson('question-bank/folders.json', folders);
+    addJson('question-bank/sessions.json', sessions);
+
+    for (final entry in packages.entries) {
+      final archivePath = 'question-bank/files/${entry.key}.zip';
+      output.addFile(
+        ArchiveFile(archivePath, entry.value.length, entry.value),
+      );
+    }
+
+    return Uint8List.fromList(ZipEncoder().encode(output));
+  }
+
+  Uint8List buildQuestionBankPackage(String heading) {
+    final html = utf8.encode(
+      '<!doctype html><html><body><h1>$heading</h1></body></html>',
+    );
+    final archive = Archive()
+      ..addFile(ArchiveFile('index.html', html.length, html));
+
+    return Uint8List.fromList(ZipEncoder().encode(archive));
+  }
+
   Future<Set<String>> loadPackagedPdfUuids() async {
     final archive = ZipDecoder().decodeBytes(await loadBundledArchive());
     final files = {
@@ -383,11 +438,16 @@ void main() {
         BookmarkModelSchema,
         HistoryModelSchema,
         LearningResourceModelSchema,
+        QuestionBankFolderModelSchema,
+        QuestionBankSessionModelSchema,
       ],
       directory: isarDir.path,
     );
 
     storage = LearningResourceFileStorage(
+      documentsDirectoryProvider: () async => tempDir,
+    );
+    final questionBankStorage = QuestionBankFileStorage(
       documentsDirectoryProvider: () async => tempDir,
     );
 
@@ -398,6 +458,7 @@ void main() {
     initializer = StarterLibraryInitializer(
       isar: isar,
       fileStorage: storage,
+      questionBankFileStorage: questionBankStorage,
       preferences: preferences,
       createSyncMetadata: () => SyncMetadata(
         remoteId: null,
@@ -754,12 +815,18 @@ void main() {
       final candidateBytes = await File(candidatePath).readAsBytes();
 
       expect(
-          await initializer.updateContentFromArchive(candidateBytes), isTrue);
-      expect(await isar.learningResourceModels.count(), 29);
-      expect(await isar.taxonomyNodeModels.count(), 394);
+        await initializer.updateContentFromArchive(candidateBytes),
+        isTrue,
+        reason: initializer.lastFailureReason ??
+            'The v7.9 candidate could not be imported.',
+      );
+      expect(await isar.learningResourceModels.count(), 146);
+      expect(await isar.taxonomyNodeModels.count(), 408);
+      expect(await isar.questionBankFolderModels.count(), 6);
+      expect(await isar.questionBankSessionModels.count(), 20);
       expect(
         StarterContentLedger(preferences).installedContentVersion,
-        const ContentVersion(2, 0),
+        const ContentVersion(7, 9),
       );
     },
     skip: Platform.environment['CLINICAL_CRUMBS_VERSIONED_ARCHIVE'] == null
@@ -803,6 +870,511 @@ void main() {
     expect(ledger.installedContentVersion, const ContentVersion(2, 0));
     expect(await isar.learningResourceModels.count(), resourceCountBefore);
     expect(await isar.taxonomyNodeModels.count(), taxonomyCountBefore);
+  });
+
+  test('adds new Question Bank sessions without replacing existing packages',
+      () async {
+    const folderUuid = '11111111-1111-4111-8111-111111111111';
+    const firstSessionUuid = '22222222-2222-4222-8222-222222222222';
+    const secondSessionUuid = '33333333-3333-4333-8333-333333333333';
+
+    final firstPackage = buildQuestionBankPackage('Original session');
+    final secondPackage = buildQuestionBankPackage('New session');
+
+    final folder = <String, dynamic>{
+      'uuid': folderUuid,
+      'parentUuid': null,
+      'name': 'Community Health',
+      'sortOrder': 0,
+      'createdAt': '2026-11-01T10:00:00.000Z',
+      'updatedAt': '2026-11-01T10:00:00.000Z',
+    };
+
+    Map<String, dynamic> session({
+      required String uuid,
+      required String title,
+      required Uint8List package,
+    }) {
+      return {
+        'uuid': uuid,
+        'folderUuid': folderUuid,
+        'title': title,
+        'originalFileName': '$title.zip',
+        'fileSizeBytes': package.length,
+        'importedAt': '2026-11-01T10:00:00.000Z',
+        'archivePath': 'question-bank/files/$uuid.zip',
+      };
+    }
+
+    final firstRelease = buildVersionedArchiveWithQuestionBank(
+      contentVersion: '7.6',
+      folders: [folder],
+      sessions: [
+        session(
+          uuid: firstSessionUuid,
+          title: 'Original session',
+          package: firstPackage,
+        ),
+      ],
+      packages: {firstSessionUuid: firstPackage},
+    );
+
+    final firstImportResult =
+        await initializer.updateContentFromArchive(firstRelease);
+    expect(
+      firstImportResult,
+      isTrue,
+      reason:
+          initializer.lastFailureReason ?? 'No failure reason was provided.',
+    );
+
+    final questionBankStorage = QuestionBankFileStorage(
+      documentsDirectoryProvider: () async => tempDir,
+    );
+
+    final originalRecord =
+        (await isar.questionBankSessionModels.where().findAll()).single;
+
+    expect(originalRecord.uuid, firstSessionUuid);
+    expect(
+      await questionBankStorage.readSessionPackageBytes(
+        originalRecord.relativeFilePath,
+      ),
+      equals(firstPackage),
+    );
+
+    final secondRelease = buildVersionedArchiveWithQuestionBank(
+      contentVersion: '7.7',
+      folders: [folder],
+      sessions: [
+        session(
+          uuid: firstSessionUuid,
+          title: 'Original session',
+          package: firstPackage,
+        ),
+        session(
+          uuid: secondSessionUuid,
+          title: 'New session',
+          package: secondPackage,
+        ),
+      ],
+      packages: {
+        firstSessionUuid: firstPackage,
+        secondSessionUuid: secondPackage,
+      },
+    );
+
+    expect(await initializer.updateContentFromArchive(secondRelease), isTrue);
+
+    final folders = await isar.questionBankFolderModels.where().findAll();
+    final sessions = await isar.questionBankSessionModels.where().findAll();
+
+    expect(folders, hasLength(1));
+    expect(sessions, hasLength(2));
+
+    final storedSessions = {
+      for (final item in sessions) item.uuid: item,
+    };
+
+    expect(
+      await questionBankStorage.readSessionPackageBytes(
+        storedSessions[firstSessionUuid]!.relativeFilePath,
+      ),
+      equals(firstPackage),
+    );
+    expect(
+      await questionBankStorage.readSessionPackageBytes(
+        storedSessions[secondSessionUuid]!.relativeFilePath,
+      ),
+      equals(secondPackage),
+    );
+
+    expect(
+      StarterContentLedger(preferences).installedContentVersion,
+      const ContentVersion(7, 7),
+    );
+  });
+
+  test(
+    'reconciles a renamed Question Bank parent and newly nested paper folders',
+    () async {
+      const rootUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const originalParentUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const incomingParentUuid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const mcqUuid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      const saqUuid = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      const osceUuid = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+
+      const paperUuids = [
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+        '33333333-3333-4333-8333-333333333333',
+      ];
+
+      const paperTitles = [
+        'Community Health MCQ Paper 1',
+        'Community Health MCQ Paper 2',
+        'Community Health MCQ Paper 3',
+      ];
+
+      final packages = {
+        for (var i = 0; i < paperUuids.length; i++)
+          paperUuids[i]: buildQuestionBankPackage('Paper ${i + 1}'),
+      };
+
+      Map<String, dynamic> folder({
+        required String uuid,
+        String? parentUuid,
+        required String name,
+        required int sortOrder,
+      }) {
+        return {
+          'uuid': uuid,
+          'parentUuid': parentUuid,
+          'name': name,
+          'sortOrder': sortOrder,
+          'createdAt': '2026-11-01T10:00:00.000Z',
+          'updatedAt': '2026-11-01T10:00:00.000Z',
+        };
+      }
+
+      Map<String, dynamic> session({
+        required String uuid,
+        required String folderUuid,
+        required String title,
+        required Uint8List package,
+      }) {
+        return {
+          'uuid': uuid,
+          'folderUuid': folderUuid,
+          'title': title,
+          'originalFileName': '$title.zip',
+          'fileSizeBytes': package.length,
+          'importedAt': '2026-11-01T10:00:00.000Z',
+          'archivePath': 'question-bank/files/$uuid.zip',
+        };
+      }
+
+      final rootFolder = folder(
+        uuid: rootUuid,
+        name: 'Community Health',
+        sortOrder: 0,
+      );
+
+      final originalParent = folder(
+        uuid: originalParentUuid,
+        parentUuid: rootUuid,
+        name: 'End of Rotation Exam',
+        sortOrder: 0,
+      );
+
+      final firstRelease = buildVersionedArchiveWithQuestionBank(
+        contentVersion: '7.8',
+        folders: [rootFolder, originalParent],
+        sessions: [
+          for (var i = 0; i < paperUuids.length; i++)
+            session(
+              uuid: paperUuids[i],
+              folderUuid: originalParentUuid,
+              title: paperTitles[i],
+              package: packages[paperUuids[i]]!,
+            ),
+        ],
+        packages: packages,
+      );
+
+      expect(
+        await initializer.updateContentFromArchive(firstRelease),
+        isTrue,
+        reason: initializer.lastFailureReason,
+      );
+
+      final originalFolders =
+          await isar.questionBankFolderModels.where().findAll();
+      final originalParentRecord = originalFolders
+          .singleWhere((item) => item.uuid == originalParentUuid);
+
+      final originalSessions =
+          await isar.questionBankSessionModels.where().findAll();
+      final originalSessionIds = {
+        for (final item in originalSessions) item.uuid: item.id,
+      };
+
+      final renamedParent = folder(
+        uuid: incomingParentUuid,
+        parentUuid: rootUuid,
+        name: 'End of Year Exam',
+        sortOrder: 0,
+      );
+
+      final incomingFolders = [
+        rootFolder,
+        renamedParent,
+        folder(
+          uuid: mcqUuid,
+          parentUuid: incomingParentUuid,
+          name: 'MCQs',
+          sortOrder: 0,
+        ),
+        folder(
+          uuid: saqUuid,
+          parentUuid: incomingParentUuid,
+          name: 'SAQs',
+          sortOrder: 1,
+        ),
+        folder(
+          uuid: osceUuid,
+          parentUuid: incomingParentUuid,
+          name: 'OSCEs',
+          sortOrder: 2,
+        ),
+      ];
+
+      final secondRelease = buildVersionedArchiveWithQuestionBank(
+        contentVersion: '7.9',
+        folders: incomingFolders,
+        sessions: [
+          for (var i = 0; i < paperUuids.length; i++)
+            session(
+              uuid: paperUuids[i],
+              folderUuid: mcqUuid,
+              title: paperTitles[i],
+              package: packages[paperUuids[i]]!,
+            ),
+        ],
+        packages: packages,
+      );
+
+      final updateResult =
+          await initializer.updateContentFromArchive(secondRelease);
+
+      expect(
+        updateResult,
+        isTrue,
+        reason: initializer.lastFailureReason,
+      );
+
+      final storedFolders =
+          await isar.questionBankFolderModels.where().findAll();
+      expect(storedFolders, hasLength(5));
+
+      final foldersByUuid = {
+        for (final item in storedFolders) item.uuid: item,
+      };
+
+      // The renamed parent retains its original local identity and UUID.
+      final reconciledParent = foldersByUuid[originalParentUuid]!;
+      expect(reconciledParent.id, originalParentRecord.id);
+      expect(reconciledParent.name, 'End of Year Exam');
+      expect(reconciledParent.parentUuid, rootUuid);
+
+      // The incoming parent UUID must not create a duplicate parent.
+      expect(foldersByUuid.containsKey(incomingParentUuid), isFalse);
+
+      // All three new child folders belong beneath the reconciled parent.
+      final mcqFolder = storedFolders.singleWhere(
+        (item) => item.name == 'MCQs',
+      );
+      final saqFolder = storedFolders.singleWhere(
+        (item) => item.name == 'SAQs',
+      );
+      final osceFolder = storedFolders.singleWhere(
+        (item) => item.name == 'OSCEs',
+      );
+
+      expect(mcqFolder.parentUuid, originalParentUuid);
+      expect(saqFolder.parentUuid, originalParentUuid);
+      expect(osceFolder.parentUuid, originalParentUuid);
+
+      // Existing papers retain their local identities and move into MCQs.
+      final storedSessions =
+          await isar.questionBankSessionModels.where().findAll();
+      expect(storedSessions, hasLength(3));
+
+      final sessionsByUuid = {
+        for (final item in storedSessions) item.uuid: item,
+      };
+
+      for (final uuid in paperUuids) {
+        expect(sessionsByUuid.containsKey(uuid), isTrue);
+        expect(sessionsByUuid[uuid]!.id, originalSessionIds[uuid]);
+        expect(sessionsByUuid[uuid]!.folderUuid, mcqFolder.uuid);
+      }
+
+      expect(
+        StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(7, 9),
+      );
+    },
+  );
+
+  test(
+    'reconciles a changed Question Bank session UUID while preserving local identity',
+    () async {
+      const folderUuid = '11111111-1111-4111-8111-111111111111';
+      const originalUuid = '22222222-2222-4222-8222-222222222222';
+      const incomingUuid = '33333333-3333-4333-8333-333333333333';
+
+      final originalPackage = buildQuestionBankPackage('Original paper');
+      final updatedPackage = buildQuestionBankPackage('Updated paper');
+
+      final folder = <String, dynamic>{
+        'uuid': folderUuid,
+        'parentUuid': null,
+        'name': 'Community Health',
+        'sortOrder': 0,
+        'createdAt': '2026-11-01T10:00:00.000Z',
+        'updatedAt': '2026-11-01T10:00:00.000Z',
+      };
+
+      Map<String, dynamic> session({
+        required String uuid,
+        required Uint8List package,
+      }) {
+        return {
+          'uuid': uuid,
+          'folderUuid': folderUuid,
+          'title': 'Community Health End of Rotation',
+          'originalFileName': 'Community Health.zip',
+          'fileSizeBytes': package.length,
+          'importedAt': '2026-11-01T10:00:00.000Z',
+          'archivePath': 'question-bank/files/$uuid.zip',
+        };
+      }
+
+      final firstRelease = buildVersionedArchiveWithQuestionBank(
+        contentVersion: '7.8',
+        folders: [folder],
+        sessions: [
+          session(uuid: originalUuid, package: originalPackage),
+        ],
+        packages: {originalUuid: originalPackage},
+      );
+
+      expect(
+        await initializer.updateContentFromArchive(firstRelease),
+        isTrue,
+        reason: initializer.lastFailureReason,
+      );
+
+      final originalRecord =
+          (await isar.questionBankSessionModels.where().findAll()).single;
+      final originalId = originalRecord.id;
+      final originalPath = originalRecord.relativeFilePath;
+
+      final secondRelease = buildVersionedArchiveWithQuestionBank(
+        contentVersion: '7.9',
+        folders: [folder],
+        sessions: [
+          session(uuid: incomingUuid, package: updatedPackage),
+        ],
+        packages: {incomingUuid: updatedPackage},
+      );
+
+      final updateResult =
+          await initializer.updateContentFromArchive(secondRelease);
+
+      expect(
+        updateResult,
+        isTrue,
+        reason: initializer.lastFailureReason,
+      );
+
+      final sessions = await isar.questionBankSessionModels.where().findAll();
+      expect(sessions, hasLength(1));
+      expect(sessions.single.id, originalId);
+      expect(sessions.single.uuid, originalUuid);
+
+      final questionBankStorage = QuestionBankFileStorage(
+        documentsDirectoryProvider: () async => tempDir,
+      );
+
+      expect(
+        await questionBankStorage.readSessionPackageBytes(
+          sessions.single.relativeFilePath,
+        ),
+        equals(updatedPackage),
+      );
+
+      expect(sessions.single.relativeFilePath, isNot(originalPath));
+      expect(
+        StarterContentLedger(preferences).installedContentVersion,
+        const ContentVersion(7, 9),
+      );
+    },
+  );
+
+  test(
+      'updates existing Question Bank folder metadata while preserving its identity',
+      () async {
+    const folderUuid = '44444444-4444-4444-8444-444444444444';
+
+    final originalFolder = <String, dynamic>{
+      'uuid': folderUuid,
+      'parentUuid': null,
+      'name': 'Community Health',
+      'sortOrder': 0,
+      'createdAt': '2026-11-01T10:00:00.000Z',
+      'updatedAt': '2026-11-01T10:00:00.000Z',
+    };
+
+    final updatedFolder = <String, dynamic>{
+      ...originalFolder,
+      'name': 'Renamed Community Health',
+      'updatedAt': '2026-11-06T10:00:00.000Z',
+    };
+
+    final firstRelease = buildVersionedArchiveWithQuestionBank(
+      contentVersion: '7.6',
+      folders: [originalFolder],
+      sessions: const [],
+      packages: const {},
+    );
+
+    final firstImportResult =
+        await initializer.updateContentFromArchive(firstRelease);
+    expect(
+      firstImportResult,
+      isTrue,
+      reason:
+          initializer.lastFailureReason ?? 'No failure reason was provided.',
+    );
+
+    final originalStored =
+        (await isar.questionBankFolderModels.where().findAll()).single;
+
+    final secondRelease = buildVersionedArchiveWithQuestionBank(
+      contentVersion: '7.7',
+      folders: [updatedFolder],
+      sessions: const [],
+      packages: const {},
+    );
+
+    final updateResult =
+        await initializer.updateContentFromArchive(secondRelease);
+    expect(
+      updateResult,
+      isTrue,
+      reason:
+          initializer.lastFailureReason ?? 'No failure reason was provided.',
+    );
+
+    final storedFolders = await isar.questionBankFolderModels.where().findAll();
+
+    expect(storedFolders, hasLength(1));
+    expect(storedFolders.single.id, originalStored.id);
+    expect(storedFolders.single.uuid, folderUuid);
+    expect(storedFolders.single.name, 'Renamed Community Health');
+    expect(
+      storedFolders.single.updatedAt.isAtSameMomentAs(
+        DateTime.parse('2026-11-06T10:00:00.000Z'),
+      ),
+      isTrue,
+    );
+    expect(
+      StarterContentLedger(preferences).installedContentVersion,
+      const ContentVersion(7, 7),
+    );
   });
 
   test('installs and records a minor content release', () async {
@@ -911,6 +1483,61 @@ void main() {
     expect(await originalFile.readAsBytes(), isNot(equals(originalBytes)));
     expect(StarterContentLedger(preferences).installedContentVersion,
         const ContentVersion(2, 0));
+  });
+
+  test('replaces a retired PDF with an HTML lesson by title', () async {
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchive(contentVersion: 1),
+      ),
+      isTrue,
+    );
+
+    final originalPdf =
+        (await isar.learningResourceModels.where().findAll()).firstWhere(
+      (resource) => resource.relativeFilePath.startsWith(
+        'learning_resources/pdfs/',
+      ),
+    );
+    final originalPdfUuid = originalPdf.uuid;
+    final originalPdfPath = originalPdf.relativeFilePath;
+
+    const htmlUuid = 'a1234567-b123-c123-d123-e12345678901';
+
+    expect(
+      await initializer.updateContentFromArchive(
+        buildVersionedArchiveWithHtmlLesson(
+          contentVersion: 2,
+          lessonUuid: htmlUuid,
+          sourceResourceUuid: originalPdfUuid,
+        ),
+      ),
+      isTrue,
+    );
+
+    final resources = await isar.learningResourceModels.where().findAll();
+    final replacement = resources.firstWhere(
+      (resource) => resource.uuid == htmlUuid,
+    );
+
+    expect(
+      resources.where((resource) => resource.uuid == originalPdfUuid),
+      isEmpty,
+    );
+    expect(
+      replacement.relativeFilePath,
+      startsWith('learning_resources/html_lessons/'),
+    );
+    expect(
+      await storage
+          .resolveHtmlLessonPackage(replacement.relativeFilePath)
+          .then((file) => file.exists()),
+      isTrue,
+    );
+    await expectLater(
+      storage.resolvePdf(originalPdfPath),
+      throwsA(isA<FileSystemException>()),
+    );
   });
 
   test('installs HTML lesson ZIPs through the content update pipeline',
@@ -1062,14 +1689,13 @@ void main() {
         (await isar.learningResourceModels.where().findAll()).firstWhere(
       (resource) => resource.originalFileName == 'test-lesson.zip',
     );
-    final originalId = original.id;
     final originalUuid = original.uuid;
     final originalTitle = original.title;
     final originalTopicUuid = original.topicUuid;
     final originalPath = original.relativeFilePath;
     final oldPackage = await storage.resolveHtmlLessonPackage(originalPath);
     expect(await oldPackage.exists(), isTrue);
-    expect(await isar.learningResourceModels.count(), 52);
+    expect(await isar.learningResourceModels.count(), 138);
 
     const publishedUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const publishedTopicUuid = '19965c26-4394-4ec1-8926-ba599d7ba6f6';
@@ -1090,19 +1716,18 @@ void main() {
 
     final updated = await isar.learningResourceModels
         .filter()
-        .uuidEqualTo(originalUuid)
+        .uuidEqualTo(publishedUuid)
         .findFirst();
     expect(updated, isNotNull);
-    expect(updated!.id, originalId);
-    expect(updated.uuid, originalUuid);
+    expect(updated!.uuid, publishedUuid);
     expect(updated.title, originalTitle);
     expect(updated.topicUuid, publishedTopicUuid);
     expect(updated.relativeFilePath, isNot(originalPath));
-    expect(await isar.learningResourceModels.count(), 52);
+    expect(await isar.learningResourceModels.count(), 138);
     expect(
       await isar.learningResourceModels
           .filter()
-          .uuidEqualTo(publishedUuid)
+          .uuidEqualTo(originalUuid)
           .findFirst(),
       isNull,
     );
@@ -1127,7 +1752,7 @@ void main() {
       title: originalTitle,
       topicUuid: publishedTopicUuid,
     );
-    expect(ledger.knownResourceIdentities[originalUuid], identity);
+    expect(ledger.knownResourceIdentities[originalUuid], isNull);
     expect(ledger.knownResourceIdentities[publishedUuid], identity);
     expect(ledger.installedContentVersion, const ContentVersion(3, 0));
   });
@@ -1176,8 +1801,8 @@ void main() {
     final archive = buildVersionedArchive();
 
     expect(await initializer.updateContentFromArchive(archive), isTrue);
-    expect(await isar.learningResourceModels.count(), 52);
-    expect(await isar.taxonomyNodeModels.count(), 405);
+    expect(await isar.learningResourceModels.count(), 138);
+    expect(await isar.taxonomyNodeModels.count(), 407);
 
     final ledger = StarterContentLedger(preferences);
     expect(ledger.installedContentVersion, const ContentVersion(1, 0));
@@ -1215,8 +1840,8 @@ void main() {
     final archive = buildVersionedArchive();
 
     expect(await initializer.updateContentFromArchive(archive), isTrue);
-    expect(await isar.learningResourceModels.count(), 52);
-    expect(await isar.taxonomyNodeModels.count(), 405);
+    expect(await isar.learningResourceModels.count(), 138);
+    expect(await isar.taxonomyNodeModels.count(), 407);
   });
 
   test('rejects a versioned archive with an incorrect PDF checksum', () async {
@@ -1279,6 +1904,68 @@ void main() {
     }
   });
 
+  test('restores mixed PDF and HTML resources on a clean installation',
+      () async {
+    final restored = await initializer.initializeIfEligible();
+
+    expect(restored, isTrue);
+
+    final resources = await isar.learningResourceModels.where().findAll();
+    expect(resources, hasLength(138));
+
+    final questionBankFolders =
+        await isar.questionBankFolderModels.where().findAll();
+    final questionBankSessions =
+        await isar.questionBankSessionModels.where().findAll();
+    final questionBankStorage = QuestionBankFileStorage(
+      documentsDirectoryProvider: () async => tempDir,
+    );
+
+    expect(questionBankFolders, hasLength(4));
+    expect(questionBankSessions, hasLength(7));
+
+    for (final session in questionBankSessions) {
+      final packageBytes = await questionBankStorage.readSessionPackageBytes(
+        session.relativeFilePath,
+      );
+      expect(packageBytes, isNotEmpty, reason: session.title);
+      expect(
+        packageBytes.length,
+        session.fileSizeBytes,
+        reason: session.title,
+      );
+    }
+
+    final htmlResources = resources
+        .where((resource) => resource.relativeFilePath.startsWith(
+              'learning_resources/html_lessons/',
+            ))
+        .toList();
+    final pdfResources = resources
+        .where((resource) => resource.relativeFilePath.startsWith(
+              'learning_resources/pdfs/',
+            ))
+        .toList();
+
+    expect(htmlResources, isNotEmpty);
+    expect(pdfResources, isNotEmpty);
+
+    for (final resource in resources) {
+      final file = resource.relativeFilePath.startsWith(
+        'learning_resources/html_lessons/',
+      )
+          ? await storage.resolveHtmlLessonPackage(resource.relativeFilePath)
+          : await storage.resolvePdf(resource.relativeFilePath);
+
+      expect(await file.exists(), isTrue, reason: resource.title);
+      expect(
+        await file.length(),
+        resource.fileSizeBytes,
+        reason: resource.title,
+      );
+    }
+  });
+
   test('skips restoration when a resource already exists', () async {
     final existing = LearningResourceModel()
       ..uuid = 'existing-resource'
@@ -1337,7 +2024,8 @@ void main() {
     );
 
     bundledArchiveBytes = await loadBundledArchive();
-    expect(await initializer.updateBundledContent(), isTrue);
+    final upgradeResult = await initializer.updateBundledContent();
+    expect(upgradeResult, isTrue);
 
     final upgradedResources =
         await isar.learningResourceModels.where().findAll();
@@ -1538,7 +2226,7 @@ void main() {
       await isar.learningResourceModels.delete(resource.id);
     });
 
-    expect(await isar.learningResourceModels.count(), 51);
+    expect(await isar.learningResourceModels.count(), 137);
 
     const republishedUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     expect(
@@ -1553,7 +2241,7 @@ void main() {
     );
 
     final remaining = await isar.learningResourceModels.where().findAll();
-    expect(remaining, hasLength(51));
+    expect(remaining, hasLength(137));
     expect(remaining.any((item) => item.uuid == originalUuid), isFalse);
     expect(remaining.any((item) => item.uuid == republishedUuid), isFalse);
     expect(
@@ -1616,7 +2304,7 @@ void main() {
       await isar.learningResourceModels.delete(resource.id);
     });
 
-    expect(await isar.learningResourceModels.count(), 51);
+    expect(await isar.learningResourceModels.count(), 137);
 
     const republishedUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     expect(
@@ -1632,7 +2320,7 @@ void main() {
     );
 
     final remaining = await isar.learningResourceModels.where().findAll();
-    expect(remaining, hasLength(51));
+    expect(remaining, hasLength(137));
     expect(remaining.any((item) => item.uuid == originalUuid), isFalse);
     expect(remaining.any((item) => item.uuid == republishedUuid), isFalse);
     expect(

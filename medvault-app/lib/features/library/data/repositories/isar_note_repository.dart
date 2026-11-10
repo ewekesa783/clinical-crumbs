@@ -1,5 +1,8 @@
 import 'package:isar/isar.dart';
 
+import '../../../../core/database/sync_tombstone_writer.dart';
+import '../../../../core/sync/sync_metadata_factory.dart';
+
 import '../../domain/entities/note.dart';
 import '../../domain/repositories/note_repository.dart';
 import '../models/note_mapper.dart';
@@ -12,9 +15,10 @@ import '../models/note_model.dart';
 /// defect — `uuid` and the composite `(topicUuid, mode)` index are both
 /// declared `@Index` on [NoteModel], so `.where()` is applicable here.
 class IsarNoteRepository implements NoteRepository {
-  IsarNoteRepository(this._isar);
+  IsarNoteRepository(this._isar, this._metadataFactory);
 
   final Isar _isar;
+  final SyncMetadataFactory _metadataFactory;
 
   @override
   Future<void> save(Note note) async {
@@ -34,7 +38,17 @@ class IsarNoteRepository implements NoteRepository {
   @override
   Future<void> deleteByUuid(String uuid) async {
     await _isar.writeTxn(() async {
-      await _isar.noteModels.where().uuidEqualTo(uuid).deleteAll();
+      final model =
+          await _isar.noteModels.where().uuidEqualTo(uuid).findFirst();
+      if (model == null) return;
+
+      await SyncTombstoneWriter(isar: _isar, metadataFactory: _metadataFactory)
+          .writeIfAbsent(
+        entityType: SyncTombstoneWriter.note,
+        entityUuid: model.uuid,
+        currentSync: model.sync,
+      );
+      await _isar.noteModels.delete(model.id);
     });
   }
 

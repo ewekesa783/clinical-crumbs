@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../data/appearance_preferences.dart';
 import '../../data/reading_preferences.dart';
@@ -85,6 +86,24 @@ class SettingsScreen extends ConsumerWidget {
                     },
                   ),
               ],
+            ),
+          ),
+          const SizedBox(height: 28),
+          Text(
+            'Account',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 8),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: const Icon(Icons.account_circle_outlined),
+              title: const Text('Account and sync'),
+              subtitle: const Text(
+                'Sign in to access your library across devices.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/account'),
             ),
           ),
           const SizedBox(height: 28),

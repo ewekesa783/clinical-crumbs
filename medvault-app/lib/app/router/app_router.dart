@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -11,7 +10,10 @@ import '../../features/library/presentation/screens/learning_resource_reader_scr
 import '../../features/library/presentation/screens/note_reader_screen.dart';
 import '../../features/library/presentation/screens/note_edit_screen.dart';
 import '../../features/library/presentation/screens/taxonomy_browser_screen.dart';
+import '../../features/question_bank/presentation/screens/question_bank_screen.dart';
+import '../../features/question_bank/presentation/screens/question_bank_session_reader_screen.dart';
 import '../../features/settings/presentation/screens/settings_screen.dart';
+import '../../features/settings/presentation/screens/account_screen.dart';
 import '../shell/medvault_shell.dart';
 
 part 'app_router.g.dart';
@@ -110,8 +112,10 @@ final GoRouter appRouter = GoRouter(
       builder: (context, state, navigationShell) {
         final location = state.uri.path;
         final isLibraryRoot = location == '/library';
+        final isQuestionBankRoot = location == '/question-bank';
         final isSettingsRoot = location == '/settings';
-        final shouldReturnToHome = isLibraryRoot || isSettingsRoot;
+        final shouldReturnToHome =
+            isLibraryRoot || isQuestionBankRoot || isSettingsRoot;
 
         return PopScope<Object?>(
           canPop: !shouldReturnToHome,
@@ -134,11 +138,17 @@ final GoRouter appRouter = GoRouter(
               }
               navigationShell.goBranch(1, initialLocation: false);
             },
-            onSettingsSelected: () {
+            onQuestionBankSelected: () {
               if (navigationShell.currentIndex != 2) {
                 FocusManager.instance.primaryFocus?.unfocus();
               }
               navigationShell.goBranch(2, initialLocation: false);
+            },
+            onSettingsSelected: () {
+              if (navigationShell.currentIndex != 3) {
+                FocusManager.instance.primaryFocus?.unfocus();
+              }
+              navigationShell.goBranch(3, initialLocation: false);
             },
             child: navigationShell,
           ),
@@ -201,12 +211,33 @@ final GoRouter appRouter = GoRouter(
         StatefulShellBranch(
           routes: [
             GoRoute(
+              path: '/question-bank',
+              builder: (context, state) => const QuestionBankScreen(),
+              routes: [
+                GoRoute(
+                  path: 'session/:sessionUuid',
+                  builder: (context, state) =>
+                      QuestionBankSessionReaderScreen(
+                    sessionUuid: state.pathParameters['sessionUuid']!,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        StatefulShellBranch(
+          routes: [
+            GoRoute(
               path: '/settings',
               builder: (context, state) => const SettingsScreen(),
             ),
           ],
         ),
       ],
+    ),
+    GoRoute(
+      path: '/account',
+      builder: (context, state) => const AccountScreen(),
     ),
     $componentGalleryRoute,
   ],

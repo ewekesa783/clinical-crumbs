@@ -1,6 +1,11 @@
 import './style.css'
 import starterLibraryArchiveUrl from '../../assets/bootstrap/medvault-starter-library.zip?url'
 import { installStarterLibrary } from './lib/library/starter-library'
+import {
+  checkRemoteContentUpdate,
+  getInstalledContentVersion,
+  installRemoteContentUpdate,
+} from './lib/library/remote-content-updater'
 import { goBackInLibrary, handleLibraryClick, openLibraryResource, renderLibraryPage } from './lib/library/library-page'
 import { getReadingHistory } from './lib/library/reading-history'
 import { getReadingPreferences, saveReadingPreferences } from './lib/library/reading-preferences'
@@ -1140,6 +1145,42 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
           PDF documents keep their independent zoom controls.
         </p>
       </section>
+
+      <section class="settings-section">
+        <div class="settings-section-heading">
+          <div>
+            <p class="eyebrow">LIBRARY</p>
+            <h2>Content updates.</h2>
+            <p>Check for the latest Clinical Crumbs learning content.</p>
+          </div>
+        </div>
+
+        <div class="settings-update-panel">
+          <p class="settings-update-version">
+            Installed version
+            <strong data-installed-content-version>Loading…</strong>
+          </p>
+          <p
+            class="settings-update-status"
+            data-content-update-status
+            role="status"
+            aria-live="polite"
+          >Checking for updates…</p>
+          <div class="settings-update-actions">
+            <button class="account-secondary-action settings-update-button" type="button" data-check-content-updates>
+              Check for updates
+            </button>
+            <button
+              class="account-primary-action settings-update-button"
+              type="button"
+              data-install-content-update
+              hidden
+            >
+              Install update
+            </button>
+          </div>
+        </div>
+      </section>
     `
 
     const readingPreferences = getReadingPreferences()
@@ -1171,6 +1212,126 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
         renderSettingsPage()
       })
     })
+
+    const installedVersionElement = dashboardContent.querySelector<HTMLElement>(
+      '[data-installed-content-version]',
+    )
+    const updateStatusElement = dashboardContent.querySelector<HTMLElement>(
+      '[data-content-update-status]',
+    )
+    const checkUpdatesButton = dashboardContent.querySelector<HTMLButtonElement>(
+      '[data-check-content-updates]',
+    )
+    const installUpdateButton = dashboardContent.querySelector<HTMLButtonElement>(
+      '[data-install-content-update]',
+    )
+
+    const controlsAreCurrent = () =>
+      Boolean(
+        installedVersionElement?.isConnected &&
+        updateStatusElement?.isConnected &&
+        dashboardContent?.querySelector('[data-content-update-status]') === updateStatusElement,
+      )
+
+    const showInstalledVersion = (version: string | null) => {
+      if (controlsAreCurrent() && installedVersionElement) {
+        installedVersionElement.textContent = version ?? 'Not installed'
+      }
+    }
+
+    let checkInProgress = false
+    let installInProgress = false
+
+    const checkForUpdates = async () => {
+      if (checkInProgress || installInProgress || !controlsAreCurrent()) return
+
+      checkInProgress = true
+      if (checkUpdatesButton) checkUpdatesButton.disabled = true
+      if (installUpdateButton) {
+        installUpdateButton.disabled = true
+        installUpdateButton.hidden = true
+      }
+      if (updateStatusElement) updateStatusElement.textContent = 'Checking for updates…'
+
+      try {
+        const result = await checkRemoteContentUpdate()
+        if (!controlsAreCurrent()) return
+
+        showInstalledVersion(result.installedVersion)
+
+        if (result.status === 'update-available') {
+          if (updateStatusElement) {
+            updateStatusElement.textContent =
+              `Version ${result.availableVersion} is available to install.`
+          }
+          if (installUpdateButton) installUpdateButton.hidden = false
+        } else if (updateStatusElement) {
+          updateStatusElement.textContent = 'Your content library is up to date.'
+        }
+      } catch (error) {
+        if (controlsAreCurrent() && updateStatusElement) {
+          updateStatusElement.textContent =
+            error instanceof Error
+              ? `Could not check for updates: ${error.message}`
+              : 'Could not check for content updates. Please try again.'
+        }
+      } finally {
+        checkInProgress = false
+        if (controlsAreCurrent()) {
+          if (checkUpdatesButton) checkUpdatesButton.disabled = false
+          if (installUpdateButton) installUpdateButton.disabled = false
+        }
+      }
+    }
+
+    checkUpdatesButton?.addEventListener('click', () => {
+      void checkForUpdates()
+    })
+
+    installUpdateButton?.addEventListener('click', async () => {
+      if (installInProgress || checkInProgress || !controlsAreCurrent()) return
+
+      installInProgress = true
+      installUpdateButton.disabled = true
+      if (checkUpdatesButton) checkUpdatesButton.disabled = true
+      if (updateStatusElement) {
+        updateStatusElement.textContent = 'Downloading and verifying the content update…'
+      }
+
+      try {
+        const result = await installRemoteContentUpdate()
+        if (!controlsAreCurrent()) return
+
+        showInstalledVersion(result.contentVersion)
+        if (updateStatusElement) {
+          updateStatusElement.textContent =
+            `Content successfully updated to version ${result.contentVersion}.`
+        }
+        installUpdateButton.hidden = true
+      } catch (error) {
+        if (controlsAreCurrent()) {
+          if (updateStatusElement) {
+            updateStatusElement.textContent =
+              error instanceof Error
+                ? `Installation failed: ${error.message} Check for updates and try again.`
+                : 'Installation failed. Check for updates and try again.'
+          }
+          installUpdateButton.hidden = true
+        }
+      } finally {
+        installInProgress = false
+        if (controlsAreCurrent()) {
+          installUpdateButton.disabled = false
+          if (checkUpdatesButton) checkUpdatesButton.disabled = false
+        }
+      }
+    })
+
+    void getInstalledContentVersion()
+      .then(showInstalledVersion)
+      .catch(() => showInstalledVersion(null))
+
+    void checkForUpdates()
   }
 
   function navigateTo(page: string): Promise<void> | undefined {

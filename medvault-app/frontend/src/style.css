@@ -4472,3 +4472,40 @@ a {
 .theme-preview-textbook-dark span:first-child { background: #E8553D; }
 .theme-preview-textbook-dark span:nth-child(2) { background: #1B1916; }
 .theme-preview-textbook-dark span:last-child { background: #3A362F; }
+
+/* Compact account-style actions in Settings */
+.settings-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.settings-update-button {
+  width: auto;
+  min-width: 150px;
+  min-height: 42px;
+  margin: 0;
+  padding: 10px 16px;
+  font-size: 12px;
+}
+
+.settings-update-button.account-primary-action:hover:not(:disabled) {
+  background: #1c3058;
+  border-color: #1c3058;
+}
+
+.settings-update-button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.settings-update-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.settings-update-button[hidden] {
+  display: none;
+}

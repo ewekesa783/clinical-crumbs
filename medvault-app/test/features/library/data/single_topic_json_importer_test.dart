@@ -6,6 +6,7 @@ import 'package:medvault_app/core/sync/sync_metadata.dart';
 import 'package:medvault_app/features/library/data/models/note_model.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_mapper.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_model.dart';
+import 'package:medvault_app/features/library/data/repositories/library_import_export_contracts.dart';
 import 'package:medvault_app/features/library/data/repositories/single_topic_json_importer.dart';
 import 'package:medvault_app/features/library/domain/entities/note.dart';
 import 'package:medvault_app/features/library/domain/entities/taxonomy_node.dart';

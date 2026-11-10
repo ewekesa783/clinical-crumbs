@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -8,9 +8,9 @@ import 'package:medvault_shared/medvault_shared.dart';
 
 import 'package:medvault_app/app/router/app_router.dart';
 import 'package:medvault_app/core/constants/spacing_tokens.dart';
-import 'package:medvault_app/core/di/injector.dart';
+import 'package:medvault_app/core/di/providers.dart';
 import 'package:medvault_app/features/library/data/repositories/curriculum_pack_importer.dart';
-import 'package:medvault_app/features/library/data/repositories/curriculum_pack_exporter.dart';
+import 'package:medvault_app/features/library/data/repositories/library_import_export_contracts.dart';
 import 'package:medvault_app/features/library/data/repositories/full_library_backup_exporter.dart';
 import 'package:medvault_app/features/library/domain/entities/note.dart';
 import 'package:medvault_app/features/library/domain/entities/taxonomy_node.dart';
@@ -107,7 +107,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       appBar: AppBar(
         title: const Text('Library'),
         actions: [
-          if (kDebugMode) ...[
+          if (kDebugMode && !kIsWeb) ...[
             IconButton(
               tooltip: 'Preview topic package',
               onPressed: (_isImporting || _isExporting)
@@ -378,7 +378,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _exportBackup() async {
-    if (!kDebugMode) return;
+    if (!kDebugMode || kIsWeb) return;
     setState(() => _isExporting = true);
 
     try {
@@ -545,7 +545,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _importCurriculumPack() async {
-    if (!kDebugMode) return;
+    if (!kDebugMode || kIsWeb) return;
     setState(() => _isImporting = true);
 
     try {

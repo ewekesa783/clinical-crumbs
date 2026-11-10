@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/constants/spacing_tokens.dart';
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../../features/home/presentation/providers/home_dashboard_provider.dart';
 import '../../domain/entities/note.dart';
 import '../../domain/entities/taxonomy_node.dart';

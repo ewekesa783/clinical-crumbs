@@ -78,6 +78,7 @@ class LibraryService {
     LearningResourceRepository? learningResourceRepository,
     required String Function() generateUuid,
     required SyncMetadata Function() createSyncMetadata,
+    required SyncMetadata Function(SyncMetadata current) markSyncModified,
     required DateTime Function() now,
   })  : _taxonomyRepository = taxonomyRepository,
         _noteRepository = noteRepository,
@@ -87,6 +88,7 @@ class LibraryService {
         _learningResourceRepository = learningResourceRepository,
         _generateUuid = generateUuid,
         _createSyncMetadata = createSyncMetadata,
+        _markSyncModified = markSyncModified,
         _now = now;
 
   final TaxonomyRepository _taxonomyRepository;
@@ -97,6 +99,7 @@ class LibraryService {
   final LearningResourceRepository? _learningResourceRepository;
   final String Function() _generateUuid;
   final SyncMetadata Function() _createSyncMetadata;
+  final SyncMetadata Function(SyncMetadata current) _markSyncModified;
   final DateTime Function() _now;
 
   /// Chooses the uuid for a record being saved: reuses [existingUuid] if
@@ -110,7 +113,9 @@ class LibraryService {
   /// metadata. Split out from the combined `_resolveIdentity` helper in
   /// Task A.1B.
   SyncMetadata _syncFor(SyncMetadata? existingSync) =>
-      existingSync ?? _createSyncMetadata();
+      existingSync == null
+          ? _createSyncMetadata()
+          : _markSyncModified(existingSync);
 
   /// Updates a note's title, tags, and topic without changing its content.
   ///
@@ -174,15 +179,7 @@ class LibraryService {
       isPinned: existing.isPinned,
       createdAt: existing.createdAt,
       updatedAt: updatedAt,
-      sync: SyncMetadata(
-        remoteId: existing.sync.remoteId,
-        lastModifiedLocal: updatedAt,
-        lastSyncedAt: existing.sync.lastSyncedAt,
-        isDirty: true,
-        isDeleted: false,
-        deviceId: existing.sync.deviceId,
-        syncRevision: existing.sync.syncRevision + 1,
-      ),
+      sync: _markSyncModified(existing.sync),
     );
 
     await _noteRepository.save(updated);

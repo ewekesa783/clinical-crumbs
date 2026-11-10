@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
+import 'package:medvault_app/core/database/sync_tombstone_model.dart';
+import 'package:medvault_app/core/time/clock.dart';
+import 'package:medvault_app/core/sync/sync_metadata_factory.dart';
+import 'package:medvault_app/core/storage/device_identity.dart';
 import 'package:medvault_app/core/sync/sync_metadata.dart';
 import 'package:medvault_app/features/library/data/models/history_model.dart';
 import 'package:medvault_app/features/library/data/repositories/isar_history_repository.dart';
@@ -22,8 +26,15 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('medvault_isar_test_');
-    isar = await Isar.open([HistoryModelSchema], directory: tempDir.path);
-    repository = IsarHistoryRepository(isar);
+    isar = await Isar.open([HistoryModelSchema, SyncTombstoneModelSchema],
+        directory: tempDir.path);
+    repository = IsarHistoryRepository(
+      isar,
+      SyncMetadataFactory(
+        deviceIdentity: const DeviceIdentity(deviceId: 'test-device'),
+        clock: const SystemClock(),
+      ),
+    );
   });
 
   tearDown(() async {
@@ -46,7 +57,8 @@ void main() {
     expect(fetched!.uuid, 'history-1');
   });
 
-  test('unique noteUuid index rejects a second distinct entry for the '
+  test(
+      'unique noteUuid index rejects a second distinct entry for the '
       'same note', () async {
     await repository.save(History(
       uuid: 'history-1',
@@ -68,7 +80,6 @@ void main() {
       throwsA(anything),
     );
   });
-
 
   test('getRecent returns entries newest first', () async {
     await repository.save(History(
@@ -111,12 +122,11 @@ void main() {
     final recent = await repository.getRecent(limit: 2);
 
     expect(recent, hasLength(2));
-    expect(recent.map((entry) => entry.noteUuid).toList(),
-        ['note-3', 'note-2']);
+    expect(
+        recent.map((entry) => entry.noteUuid).toList(), ['note-3', 'note-2']);
   });
 
-  test('getRecent returns an empty list for a non-positive limit',
-      () async {
+  test('getRecent returns an empty list for a non-positive limit', () async {
     await repository.save(History(
       uuid: 'history-1',
       noteUuid: 'note-1',
@@ -128,4 +138,29 @@ void main() {
     expect(await repository.getRecent(limit: -1), isEmpty);
   });
 
+  test('deleting all history creates a tombstone for each entry', () async {
+    for (final uuid in ['history-delete-1', 'history-delete-2']) {
+      await repository.save(History(
+        uuid: uuid,
+        noteUuid: 'note-$uuid',
+        viewedAt: DateTime.utc(2026, 1, 1, 12),
+        sync: _sync(),
+      ));
+    }
+
+    await repository.deleteAll();
+
+    expect(await repository.getRecent(), isEmpty);
+
+    for (final uuid in ['history-delete-1', 'history-delete-2']) {
+      final tombstone = isar.syncTombstoneModels
+          .getByEntityTypeEntityUuidSync('history', uuid);
+
+      expect(tombstone, isNotNull);
+      expect(tombstone!.sync.isDeleted, isTrue);
+      expect(tombstone.sync.isDirty, isTrue);
+      expect(tombstone.sync.syncRevision, 2);
+      expect(tombstone.sync.deviceId, 'test-device');
+    }
+  });
 }

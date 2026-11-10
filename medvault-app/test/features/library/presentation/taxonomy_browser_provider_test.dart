@@ -46,6 +46,7 @@ class _FakeLibraryService extends LibraryService {
           historyRepository: _FakeHistoryRepository(),
           generateUuid: () => 'unused',
           createSyncMetadata: () => _sync(),
+          markSyncModified: (current) => current,
           now: () => DateTime.utc(2026, 1, 1),
         );
 
@@ -86,7 +87,6 @@ class _FakeNoteRepository implements NoteRepository {
   @override
   Future<Note?> getByTopicAndMode(String topicUuid, Mode mode) async => null;
   @override
-  @override
   Future<List<Note>> getAll() async => [];
 
   Future<List<Note>> search(String query) async => [];
@@ -99,6 +99,9 @@ class _FakeCitationRepository implements CitationRepository {
   Future<Citation?> getByUuid(String uuid) async => null;
   @override
   Future<List<Citation>> getByUuids(List<String> uuids) async => [];
+
+  @override
+  Future<List<Citation>> getAll() async => [];
 }
 
 class _FakeBookmarkRepository implements BookmarkRepository {
@@ -116,6 +119,9 @@ class _FakeBookmarkRepository implements BookmarkRepository {
 
   @override
   Future<List<Bookmark>> getRecent({int limit = 10}) async => [];
+
+  @override
+  Future<List<Bookmark>> getAll() async => [];
 }
 
 class _FakeHistoryRepository implements HistoryRepository {
@@ -132,6 +138,9 @@ class _FakeHistoryRepository implements HistoryRepository {
 
   @override
   Future<List<History>> getRecent({int? limit = 10}) async => [];
+
+  @override
+  Future<List<History>> getAll() async => [];
 }
 
 class _UnusedTaxonomyRepository implements TaxonomyRepository {

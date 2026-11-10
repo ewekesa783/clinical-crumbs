@@ -1,5 +1,13 @@
+import '../../../../core/sync/sync_metadata.dart';
+
 /// The supported formats for locally stored learning resources.
 enum LearningResourceFormat { pdf, htmlLesson }
+
+enum LearningResourceProvenance {
+  published,
+  personal,
+  unknownLegacy,
+}
 
 /// Metadata for a locally stored learning resource, separate from its file
 /// contents and independent of the persistence implementation.
@@ -12,6 +20,8 @@ class LearningResource {
     required this.relativeFilePath,
     required this.fileSizeBytes,
     required this.importedAt,
+    this.provenance = LearningResourceProvenance.unknownLegacy,
+    this.syncMetadata,
   });
 
   final String uuid;
@@ -21,6 +31,8 @@ class LearningResource {
   final String relativeFilePath;
   final int fileSizeBytes;
   final DateTime importedAt;
+  final LearningResourceProvenance provenance;
+  final SyncMetadata? syncMetadata;
 
   /// Determines the resource format from its canonical managed storage path.
   ///

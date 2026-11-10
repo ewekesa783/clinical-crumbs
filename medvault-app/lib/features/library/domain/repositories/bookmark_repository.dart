@@ -11,6 +11,9 @@ abstract class BookmarkRepository {
 
   Future<Bookmark?> getByUuid(String uuid);
 
+  /// Returns all bookmarks for library-wide synchronization.
+  Future<List<Bookmark>> getAll();
+
   /// A note may have more than one bookmark; this returns all of them.
   Future<List<Bookmark>> getByNoteUuid(String noteUuid);
 

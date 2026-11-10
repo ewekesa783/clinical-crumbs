@@ -14,6 +14,9 @@ import 'package:medvault_app/features/library/data/models/history_model.dart';
 import 'package:medvault_app/features/library/data/models/learning_resource_model.dart';
 import 'package:medvault_app/features/library/data/models/note_model.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_model.dart';
+import 'package:medvault_app/features/question_bank/data/models/question_bank_folder_model.dart';
+import 'package:medvault_app/features/question_bank/data/models/question_bank_session_model.dart';
+import 'package:medvault_app/features/question_bank/data/storage/question_bank_file_storage.dart';
 import 'package:medvault_app/features/library/data/repositories/full_library_backup_exporter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -21,6 +24,7 @@ void main() {
   late Isar isar;
   late Directory tempDir;
   late LearningResourceFileStorage storage;
+  late QuestionBankFileStorage questionBankStorage;
 
   const pdfBytes = <int>[
     0x25,
@@ -71,11 +75,16 @@ void main() {
         BookmarkModelSchema,
         HistoryModelSchema,
         LearningResourceModelSchema,
+        QuestionBankFolderModelSchema,
+        QuestionBankSessionModelSchema,
       ],
       directory: tempDir.path,
     );
 
     storage = LearningResourceFileStorage(
+      documentsDirectoryProvider: () async => tempDir,
+    );
+    questionBankStorage = QuestionBankFileStorage(
       documentsDirectoryProvider: () async => tempDir,
     );
   });
@@ -102,7 +111,8 @@ void main() {
       ..originalFileName = 'synthetic-source.pdf'
       ..relativeFilePath = relativePath
       ..fileSizeBytes = pdfBytes.length
-      ..importedAt = importedAt;
+      ..importedAt = importedAt
+      ..provenance = 'personal';
 
     final sync = SyncMetadataModel()
       ..lastModifiedLocal = DateTime.utc(2026, 10, 19)
@@ -135,6 +145,7 @@ void main() {
     final zipBytes = await FullLibraryBackupExporter(
       isar: isar,
       fileStorage: storage,
+      questionBankFileStorage: questionBankStorage,
       generatePackUuid: () => 'synthetic-backup-pack',
       clock: () => DateTime.utc(2026, 10, 22),
     ).exportZip();
@@ -158,6 +169,8 @@ void main() {
         'personal-data/preferences.json',
         'resources/metadata.json',
         'resources/pdfs/resource-backup-test.pdf',
+        'question-bank/folders.json',
+        'question-bank/sessions.json',
       ]),
     );
 
@@ -174,12 +187,23 @@ void main() {
     ) as List<dynamic>;
     expect(metadata, hasLength(1));
 
+    final questionBankFolders = jsonDecode(
+      utf8.decode(bytesFor('question-bank/folders.json')),
+    ) as List<dynamic>;
+    final questionBankSessions = jsonDecode(
+      utf8.decode(bytesFor('question-bank/sessions.json')),
+    ) as List<dynamic>;
+
+    expect(questionBankFolders, isEmpty);
+    expect(questionBankSessions, isEmpty);
+
     final resourceMetadata = metadata.single as Map<String, dynamic>;
     expect(resourceMetadata['uuid'], 'resource-backup-test');
     expect(resourceMetadata['topicUuid'], 'topic-backup-test');
     expect(resourceMetadata['title'], 'Synthetic PDF');
     expect(resourceMetadata['originalFileName'], 'synthetic-source.pdf');
     expect(resourceMetadata['fileSizeBytes'], pdfBytes.length);
+    expect(resourceMetadata['provenance'], 'personal');
     expect(
       resourceMetadata['archivePath'],
       'resources/pdfs/resource-backup-test.pdf',

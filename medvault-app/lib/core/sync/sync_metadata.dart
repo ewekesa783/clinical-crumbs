@@ -10,6 +10,7 @@ class SyncMetadata {
     this.remoteId,
     required this.lastModifiedLocal,
     this.lastSyncedAt,
+    this.serverVersion,
     required this.isDirty,
     required this.isDeleted,
     required this.deviceId,
@@ -25,6 +26,9 @@ class SyncMetadata {
 
   /// Timestamp of the most recent successful sync, if any.
   final DateTime? lastSyncedAt;
+
+  /// Latest server-assigned version used for optimistic concurrency.
+  final int? serverVersion;
 
   /// True if local changes have not yet been pushed to the server.
   final bool isDirty;

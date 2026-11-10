@@ -37,6 +37,9 @@ class _FakeHistoryRepository implements HistoryRepository {
       ..sort((a, b) => b.viewedAt.compareTo(a.viewedAt));
     return (limit == null ? entries : entries.take(limit)).toList();
   }
+
+  @override
+  Future<List<History>> getAll() async => _store.values.toList();
 }
 
 class _FakeNoteRepository implements NoteRepository {
@@ -45,13 +48,11 @@ class _FakeNoteRepository implements NoteRepository {
   @override
   Future<void> save(Note note) async => _store[note.uuid] = note;
 
-
   @override
   Future<void> deleteByUuid(String uuid) async {}
   @override
   Future<Note?> getByUuid(String uuid) async => _store[uuid];
 
-  @override
   @override
   Future<List<Note>> getAll() async => [];
 

@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
+import 'package:medvault_app/core/database/sync_tombstone_model.dart';
+import 'package:medvault_app/core/storage/device_identity.dart';
+import 'package:medvault_app/core/sync/sync_metadata_factory.dart';
+import 'package:medvault_app/core/time/clock.dart';
 import 'package:medvault_app/core/sync/sync_metadata.dart';
 import 'package:medvault_app/features/library/data/models/note_model.dart';
 import 'package:medvault_app/features/library/data/repositories/isar_note_repository.dart';
@@ -22,8 +26,15 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('medvault_isar_test_');
-    isar = await Isar.open([NoteModelSchema], directory: tempDir.path);
-    repository = IsarNoteRepository(isar);
+    isar = await Isar.open([NoteModelSchema, SyncTombstoneModelSchema],
+        directory: tempDir.path);
+    repository = IsarNoteRepository(
+      isar,
+      SyncMetadataFactory(
+        deviceIdentity: const DeviceIdentity(deviceId: 'test-device'),
+        clock: const SystemClock(),
+      ),
+    );
   });
 
   tearDown(() async {
@@ -189,5 +200,79 @@ void main() {
     ));
 
     expect(await repository.search('   '), isEmpty);
+  });
+
+  test('deleting a note creates a sync tombstone', () async {
+    await repository.save(makeNote(
+      uuid: 'deleted-note',
+      topicUuid: 'topic-deleted',
+      title: 'Note to delete',
+    ));
+
+    await repository.deleteByUuid('deleted-note');
+
+    expect(await repository.getByUuid('deleted-note'), isNull);
+
+    final tombstone = isar.syncTombstoneModels
+        .getByEntityTypeEntityUuidSync('note', 'deleted-note');
+
+    expect(tombstone, isNotNull);
+    expect(tombstone!.entityType, 'note');
+    expect(tombstone.entityUuid, 'deleted-note');
+    expect(tombstone.sync.isDeleted, isTrue);
+    expect(tombstone.sync.isDirty, isTrue);
+    expect(tombstone.sync.syncRevision, 2);
+    expect(tombstone.sync.deviceId, 'test-device');
+  });
+
+  test('deleting a restored note updates its existing tombstone', () async {
+    await repository.save(makeNote(
+      uuid: 'restored-note',
+      topicUuid: 'topic-restored',
+      title: 'Note before deletion',
+    ));
+
+    await repository.deleteByUuid('restored-note');
+
+    final firstTombstone = isar.syncTombstoneModels
+        .getByEntityTypeEntityUuidSync('note', 'restored-note');
+
+    expect(firstTombstone, isNotNull);
+    final originalTombstoneId = firstTombstone!.id;
+
+    // Simulate restoration with newer active sync metadata.
+    final restoredNote = Note(
+      uuid: 'restored-note',
+      topicUuid: 'topic-restored',
+      mode: Mode.detailedNotes,
+      title: 'Restored note',
+      bodyMarkdown: 'Restored body',
+      tags: const [],
+      citationOrder: const [],
+      isPinned: false,
+      createdAt: DateTime.utc(2026, 1, 1),
+      updatedAt: DateTime.utc(2026, 2, 1),
+      sync: SyncMetadata(
+        lastModifiedLocal: DateTime.utc(2026, 2, 1),
+        isDirty: true,
+        isDeleted: false,
+        deviceId: 'test-device',
+        syncRevision: 4,
+      ),
+    );
+
+    await repository.save(restoredNote);
+    await repository.deleteByUuid('restored-note');
+
+    expect(await repository.getByUuid('restored-note'), isNull);
+
+    final updatedTombstone = isar.syncTombstoneModels
+        .getByEntityTypeEntityUuidSync('note', 'restored-note');
+
+    expect(updatedTombstone, isNotNull);
+    expect(updatedTombstone!.id, originalTombstoneId);
+    expect(updatedTombstone.sync.isDeleted, isTrue);
+    expect(updatedTombstone.sync.isDirty, isTrue);
+    expect(updatedTombstone.sync.syncRevision, 5);
   });
 }

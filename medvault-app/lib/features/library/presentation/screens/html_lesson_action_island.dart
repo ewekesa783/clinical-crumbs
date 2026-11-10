@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../home/presentation/providers/home_dashboard_provider.dart';
 import '../../../home/presentation/providers/recent_history_provider.dart';
 

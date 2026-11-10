@@ -49,6 +49,12 @@ class LearningResourceReaderScreen extends ConsumerWidget {
                   style: Theme.of(context).textTheme.bodyMedium,
                   textAlign: TextAlign.center,
                 ),
+                const SizedBox(height: AppSpacing.md),
+                SelectableText(
+                  'Diagnostic: $error',
+                  style: Theme.of(context).textTheme.bodySmall,
+                  textAlign: TextAlign.left,
+                ),
               ],
             ),
           ),
@@ -67,8 +73,7 @@ class LearningResourceReaderScreen extends ConsumerWidget {
                       lesson: resource.lesson!,
                       resourceUuid: resourceUuid,
                       assets: resource.assets,
-                      onChooseAnother: () =>
-                          Navigator.of(context).maybePop(),
+                      onChooseAnother: () => Navigator.of(context).maybePop(),
                     )
                   : PrototypeHtmlLessonViewer(
                       html: resource.html!,
@@ -81,6 +86,7 @@ class LearningResourceReaderScreen extends ConsumerWidget {
           resourceUuid: resourceUuid,
           title: resource.title,
           filePath: resource.filePath,
+          pdfBytes: resource.pdfBytes,
         );
       },
     );

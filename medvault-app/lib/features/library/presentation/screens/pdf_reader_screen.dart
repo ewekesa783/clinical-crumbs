@@ -1,11 +1,13 @@
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'pdf_file_exists_stub.dart'
+    if (dart.library.io) 'pdf_file_exists_io.dart' as pdf_file;
 
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../home/presentation/providers/home_dashboard_provider.dart';
 
 /// Displays a locally stored PDF learning resource.
@@ -14,12 +16,14 @@ class PdfReaderScreen extends ConsumerStatefulWidget {
     required this.resourceUuid,
     required this.title,
     required this.filePath,
+    this.pdfBytes,
     super.key,
   });
 
   final String resourceUuid;
   final String title;
   final String filePath;
+  final Uint8List? pdfBytes;
 
   @override
   ConsumerState<PdfReaderScreen> createState() => _PdfReaderScreenState();
@@ -49,13 +53,26 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
 
   String get _lastPageKey => '$_lastPageKeyPrefix${widget.resourceUuid}';
 
+  Future<PdfDocument> _openPdfDocument() {
+    final bytes = widget.pdfBytes;
+    if (bytes != null) {
+      return PdfDocument.openData(Future<Uint8List>.value(bytes));
+    }
+    return PdfDocument.openFile(widget.filePath);
+  }
+
+  Future<bool> _checkPdfAvailable() {
+    if (widget.pdfBytes != null) return Future.value(true);
+    return pdf_file.localPdfFileExists(widget.filePath);
+  }
+
   PdfControllerPinch _createPinchController() => PdfControllerPinch(
-        document: PdfDocument.openFile(widget.filePath),
+        document: _openPdfDocument(),
         initialPage: _currentPage,
       );
 
   PdfController _createPageController() => PdfController(
-        document: PdfDocument.openFile(widget.filePath),
+        document: _openPdfDocument(),
         initialPage: _currentPage,
       );
 
@@ -177,6 +194,23 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
     setState(() => _documentError = error);
   }
 
+  String get _pdfDebugInfo {
+    final bytes = widget.pdfBytes;
+    if (bytes == null) return 'PDF source: local file';
+
+    final header = bytes
+        .take(8)
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join(' ');
+
+    final signature =
+        bytes.length >= 5 ? String.fromCharCodes(bytes.take(5)) : '(too short)';
+
+    return 'Extracted bytes: ${bytes.length}\n'
+        'File signature: $signature\n'
+        'Header bytes: $header';
+  }
+
   void _onPageChanged(int page) {
     if (!mounted || page < 1) return;
     setState(() => _currentPage = page);
@@ -250,7 +284,7 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
         ],
       ),
       body: FutureBuilder<bool>(
-        future: File(widget.filePath).exists(),
+        future: _checkPdfAvailable(),
         builder: (context, fileSnapshot) {
           if (fileSnapshot.hasError || fileSnapshot.data == false) {
             return const _PdfErrorMessage(
@@ -263,9 +297,9 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
           }
 
           if (_documentError != null) {
-            return const _PdfErrorMessage(
-              message: 'This PDF could not be opened. The file may be damaged '
-                  'or password-protected.',
+            return _PdfErrorMessage(
+              message: 'This PDF could not be opened.',
+              details: 'Error: $_documentError\n\n$_pdfDebugInfo',
             );
           }
 
@@ -288,8 +322,9 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
                 options: const DefaultBuilderOptions(),
                 documentLoaderBuilder: (_) =>
                     const Center(child: CircularProgressIndicator()),
-                errorBuilder: (_, error) => const _PdfErrorMessage(
+                errorBuilder: (_, error) => _PdfErrorMessage(
                   message: 'Unable to render this PDF.',
+                  details: 'Error: $error\n\n$_pdfDebugInfo',
                 ),
               ),
             );
@@ -310,8 +345,9 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
               options: const DefaultBuilderOptions(),
               documentLoaderBuilder: (_) =>
                   const Center(child: CircularProgressIndicator()),
-              errorBuilder: (_, error) => const _PdfErrorMessage(
+              errorBuilder: (_, error) => _PdfErrorMessage(
                 message: 'Unable to render this PDF.',
+                details: 'Error: $error\n\n$_pdfDebugInfo',
               ),
             ),
           );
@@ -322,9 +358,10 @@ class _PdfReaderScreenState extends ConsumerState<PdfReaderScreen> {
 }
 
 class _PdfErrorMessage extends StatelessWidget {
-  const _PdfErrorMessage({required this.message});
+  const _PdfErrorMessage({required this.message, this.details});
 
   final String message;
+  final String? details;
 
   @override
   Widget build(BuildContext context) {
@@ -341,6 +378,14 @@ class _PdfErrorMessage extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Text(message, textAlign: TextAlign.center),
+            if (details != null) ...[
+              const SizedBox(height: 16),
+              SelectableText(
+                details!,
+                textAlign: TextAlign.left,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
           ],
         ),
       ),

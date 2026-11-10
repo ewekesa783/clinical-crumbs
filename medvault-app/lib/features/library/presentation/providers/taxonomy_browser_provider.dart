@@ -1,6 +1,6 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../domain/entities/note.dart';
 import '../../domain/entities/learning_resource.dart';
 import '../../domain/entities/taxonomy_node.dart';

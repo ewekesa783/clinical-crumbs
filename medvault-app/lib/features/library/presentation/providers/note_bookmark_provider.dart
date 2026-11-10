@@ -1,6 +1,6 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../../../../core/di/injector.dart';
+import '../../../../core/di/providers.dart';
 import '../../../home/presentation/providers/home_dashboard_provider.dart';
 
 part 'note_bookmark_provider.g.dart';

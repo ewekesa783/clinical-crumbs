@@ -120,7 +120,13 @@ class RemoteContentReleaseDownloader {
   /// Applies the release retained by [checkForUpdate].
   ///
   /// Returns false if no validated newer release is waiting to be installed.
-  Future<bool> downloadPreparedRelease() async {
+  String? lastFailureReason;
+
+  Future<bool> downloadPreparedRelease({
+    void Function(int received, int? total)? onProgress,
+    void Function(String phase)? onPhase,
+  }) async {
+    lastFailureReason = null;
     final release = _preparedRelease;
     _preparedRelease = null;
     if (release == null) return false;
@@ -133,28 +139,38 @@ class RemoteContentReleaseDownloader {
         return false;
       }
 
+      onPhase?.call('Downloading content package');
       final archiveBytes = await _getBytes(
         release.archiveUri,
         maxBytes: maxArchiveBytes,
         accept: 'application/zip, application/octet-stream',
+        onProgress: onProgress,
       );
+
+      onPhase?.call('Verifying download');
       final actualSha256 = sha256.convert(archiveBytes).toString();
       if (actualSha256.toLowerCase() != release.archiveSha256.toLowerCase()) {
-        return false;
+        throw const RemoteContentManifestException(
+          'The downloaded file failed its integrity check.',
+        );
       }
 
-      return _initializer.updateContentFromArchive(
+      onPhase?.call('Installing content');
+      final applied = await _initializer.updateContentFromArchive(
         Uint8List.fromList(archiveBytes),
         expectedManifest: release.manifest,
       );
+      if (!applied) {
+        lastFailureReason = _initializer.lastFailureReason ??
+            'The installer rejected the content package.';
+      }
+      return applied;
     } on RemoteContentManifestException {
-      return false;
+      rethrow;
     } on FormatException {
-      return false;
+      rethrow;
     } on http.ClientException {
-      return false;
-    } on Exception {
-      return false;
+      rethrow;
     }
   }
 
@@ -238,6 +254,7 @@ class RemoteContentReleaseDownloader {
     Uri uri, {
     required int maxBytes,
     required String accept,
+    void Function(int received, int? total)? onProgress,
   }) async {
     final request = http.Request('GET', uri)
       ..followRedirects = false
@@ -259,6 +276,7 @@ class RemoteContentReleaseDownloader {
     }
 
     final bytes = <int>[];
+    onProgress?.call(0, declaredLength);
     await for (final chunk in response.stream.timeout(
       const Duration(seconds: 20),
     )) {
@@ -268,6 +286,7 @@ class RemoteContentReleaseDownloader {
         );
       }
       bytes.addAll(chunk);
+      onProgress?.call(bytes.length, declaredLength);
     }
     return bytes;
   }

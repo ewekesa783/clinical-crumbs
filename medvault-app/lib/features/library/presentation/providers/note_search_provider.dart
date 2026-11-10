@@ -1,4 +1,4 @@
-import 'package:medvault_app/core/di/injector.dart';
+import 'package:medvault_app/core/di/providers.dart';
 import 'package:medvault_app/features/library/domain/entities/note.dart';
 import 'package:medvault_app/features/library/domain/entities/learning_resource.dart';
 import 'package:medvault_app/features/library/domain/entities/taxonomy_node.dart';

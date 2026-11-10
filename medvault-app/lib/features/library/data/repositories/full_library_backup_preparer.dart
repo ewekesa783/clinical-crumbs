@@ -11,6 +11,8 @@ import '../models/history_model.dart';
 import '../models/learning_resource_model.dart';
 import '../models/note_model.dart';
 import '../models/taxonomy_node_model.dart';
+import '../../../question_bank/data/models/question_bank_folder_model.dart';
+import '../../../question_bank/data/models/question_bank_session_model.dart';
 import 'full_library_backup_validator.dart';
 
 /// Decodes a validated full backup into fresh persistence models.
@@ -114,8 +116,7 @@ class FullLibraryBackupPreparer {
 
       // Older version-1 backups omit format, which means PDF.
       final format = row['format'] ?? 'pdf';
-      if (format is! String ||
-          (format != 'pdf' && format != 'htmlLesson')) {
+      if (format is! String || (format != 'pdf' && format != 'htmlLesson')) {
         throw FormatException(
           'The format for resource "$uuid" is not supported.',
         );
@@ -124,6 +125,19 @@ class FullLibraryBackupPreparer {
       if (bytes == null) {
         throw FormatException(
           'The resource payload for "$uuid" is missing.',
+        );
+      }
+
+      final rawProvenance = row['provenance'] ?? 'unknownLegacy';
+      const supportedProvenance = {
+        'published',
+        'personal',
+        'unknownLegacy',
+      };
+      if (rawProvenance is! String ||
+          !supportedProvenance.contains(rawProvenance)) {
+        throw FormatException(
+          'The provenance for resource "$uuid" is not supported.',
         );
       }
 
@@ -137,13 +151,69 @@ class FullLibraryBackupPreparer {
             ? 'learning_resources/html_lessons/$uuid.zip'
             : 'learning_resources/pdfs/$uuid.pdf'
         ..fileSizeBytes = _int(row, 'fileSizeBytes')
-        ..importedAt = _dateTime(row, 'importedAt');
+        ..importedAt = _dateTime(row, 'importedAt')
+        ..provenance = rawProvenance
+        ..sync = row.containsKey('sync') ? _sync(row['sync']) : null;
 
       resourceModels.add(resource);
       final copy = Uint8List.fromList(bytes);
       resourceBytesByUuid[uuid] = copy;
       if (!isHtmlLesson) {
         pdfBytesByUuid[uuid] = copy;
+      }
+    }
+
+    final includesQuestionBank =
+        payloads.containsKey('question-bank/folders.json') &&
+            payloads.containsKey('question-bank/sessions.json');
+
+    final questionBankFolders = <QuestionBankFolderModel>[];
+    final questionBankSessions = <QuestionBankSessionModel>[];
+    final questionBankSessionBytesByUuid = <String, Uint8List>{};
+
+    if (includesQuestionBank) {
+      final folderRows = _jsonList(
+        payloads,
+        'question-bank/folders.json',
+      );
+      final sessionRows = _jsonList(
+        payloads,
+        'question-bank/sessions.json',
+      );
+
+      questionBankFolders.addAll(folderRows.map((row) {
+        return QuestionBankFolderModel()
+          ..uuid = _string(row, 'uuid')
+          ..parentUuid = _nullableString(row, 'parentUuid')
+          ..name = _string(row, 'name')
+          ..sortOrder = _int(row, 'sortOrder')
+          ..createdAt = _dateTime(row, 'createdAt')
+          ..updatedAt = _dateTime(row, 'updatedAt');
+      }));
+
+      for (final row in sessionRows) {
+        final uuid = _string(row, 'uuid');
+        final archivePath = _string(row, 'archivePath');
+        final bytes = payloads[archivePath];
+
+        if (bytes == null) {
+          throw FormatException(
+            'The Question Bank session payload for "$uuid" is missing.',
+          );
+        }
+
+        questionBankSessions.add(
+          QuestionBankSessionModel()
+            ..uuid = uuid
+            ..folderUuid = _string(row, 'folderUuid')
+            ..title = _string(row, 'title')
+            ..originalFileName = _string(row, 'originalFileName')
+            ..relativeFilePath = 'question_bank/sessions/$uuid.zip'
+            ..fileSizeBytes = _int(row, 'fileSizeBytes')
+            ..importedAt = _dateTime(row, 'importedAt'),
+        );
+
+        questionBankSessionBytesByUuid[uuid] = Uint8List.fromList(bytes);
       }
     }
 
@@ -183,6 +253,11 @@ class FullLibraryBackupPreparer {
       resources: resourceModels,
       pdfBytesByUuid: Map.unmodifiable(pdfBytesByUuid),
       resourceBytesByUuid: Map.unmodifiable(resourceBytesByUuid),
+      questionBankFolders: List.unmodifiable(questionBankFolders),
+      questionBankSessions: List.unmodifiable(questionBankSessions),
+      questionBankSessionBytesByUuid:
+          Map.unmodifiable(questionBankSessionBytesByUuid),
+      includesQuestionBank: includesQuestionBank,
       preferenceValues: Map.unmodifiable(preferenceValues),
     );
   }
@@ -235,6 +310,12 @@ class FullLibraryBackupPreparer {
 
     final remoteId = row['remoteId'];
     final lastSyncedAt = row['lastSyncedAt'];
+    final serverVersion = row['serverVersion'];
+    if (serverVersion != null && serverVersion is! int) {
+      throw const FormatException(
+        'Sync serverVersion must be an integer or null.',
+      );
+    }
     if (remoteId != null && remoteId is! String) {
       throw const FormatException('Sync remoteId must be a string or null.');
     }
@@ -249,6 +330,7 @@ class FullLibraryBackupPreparer {
       ..lastModifiedLocal = _dateTime(row, 'lastModifiedLocal')
       ..lastSyncedAt =
           lastSyncedAt == null ? null : DateTime.parse(lastSyncedAt as String)
+      ..serverVersion = serverVersion as int?
       ..isDirty = _bool(row, 'isDirty')
       ..isDeleted = _bool(row, 'isDeleted')
       ..deviceId = _string(row, 'deviceId')
@@ -335,6 +417,10 @@ class PreparedFullLibraryBackup {
     required this.resources,
     required this.pdfBytesByUuid,
     Map<String, Uint8List>? resourceBytesByUuid,
+    this.questionBankFolders = const [],
+    this.questionBankSessions = const [],
+    this.questionBankSessionBytesByUuid = const {},
+    this.includesQuestionBank = false,
     required this.preferenceValues,
   }) : resourceBytesByUuid = resourceBytesByUuid ?? pdfBytesByUuid;
 
@@ -352,6 +438,17 @@ class PreparedFullLibraryBackup {
 
   /// All resource payloads, keyed by resource UUID.
   final Map<String, Uint8List> resourceBytesByUuid;
+
+  /// Question Bank folders and sessions, when included in the archive.
+  final List<QuestionBankFolderModel> questionBankFolders;
+  final List<QuestionBankSessionModel> questionBankSessions;
+
+  /// Session ZIP payloads keyed by Question Bank session UUID.
+  final Map<String, Uint8List> questionBankSessionBytesByUuid;
+
+  /// False for legacy library-only backups; true even when the included
+  /// Question Bank is intentionally empty.
+  final bool includesQuestionBank;
 
   final Map<String, Object> preferenceValues;
 }

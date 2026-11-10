@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
+import 'package:medvault_app/core/database/sync_tombstone_model.dart';
+import 'package:medvault_app/core/time/clock.dart';
+import 'package:medvault_app/core/sync/sync_metadata_factory.dart';
+import 'package:medvault_app/core/storage/device_identity.dart';
 import 'package:medvault_app/core/sync/sync_metadata.dart';
 import 'package:medvault_app/features/library/data/models/bookmark_model.dart';
 import 'package:medvault_app/features/library/data/repositories/isar_bookmark_repository.dart';
@@ -22,8 +26,15 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('medvault_isar_test_');
-    isar = await Isar.open([BookmarkModelSchema], directory: tempDir.path);
-    repository = IsarBookmarkRepository(isar);
+    isar = await Isar.open([BookmarkModelSchema, SyncTombstoneModelSchema],
+        directory: tempDir.path);
+    repository = IsarBookmarkRepository(
+      isar,
+      SyncMetadataFactory(
+        deviceIdentity: const DeviceIdentity(deviceId: 'test-device'),
+        clock: const SystemClock(),
+      ),
+    );
   });
 
   tearDown(() async {
@@ -146,4 +157,31 @@ void main() {
     expect(await repository.getRecent(limit: -1), isEmpty);
   });
 
+  test('deleting all bookmarks creates a tombstone for each bookmark',
+      () async {
+    for (final uuid in ['bookmark-delete-1', 'bookmark-delete-2']) {
+      await repository.save(Bookmark(
+        uuid: uuid,
+        noteUuid: 'note-delete',
+        label: 'Bookmark to delete',
+        createdAt: DateTime.utc(2026, 1, 1),
+        sync: _sync(),
+      ));
+    }
+
+    await repository.deleteAll();
+
+    expect(await repository.getByNoteUuid('note-delete'), isEmpty);
+
+    for (final uuid in ['bookmark-delete-1', 'bookmark-delete-2']) {
+      final tombstone = isar.syncTombstoneModels
+          .getByEntityTypeEntityUuidSync('bookmark', uuid);
+
+      expect(tombstone, isNotNull);
+      expect(tombstone!.sync.isDeleted, isTrue);
+      expect(tombstone.sync.isDirty, isTrue);
+      expect(tombstone.sync.syncRevision, 2);
+      expect(tombstone.sync.deviceId, 'test-device');
+    }
+  });
 }

@@ -5,12 +5,19 @@ import 'package:isar/isar.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../../core/database/sync_metadata_mapper.dart';
+import '../../../../core/database/sync_metadata_model.dart';
+import '../../../../core/database/sync_tombstone_model.dart';
+import '../../../../core/sync/sync_metadata_factory.dart';
 import '../models/bookmark_model.dart';
 import '../models/citation_model.dart';
 import '../models/history_model.dart';
 import '../models/learning_resource_model.dart';
 import '../models/note_model.dart';
 import '../models/taxonomy_node_model.dart';
+import '../../../question_bank/data/models/question_bank_folder_model.dart';
+import '../../../question_bank/data/models/question_bank_session_model.dart';
+import '../../../question_bank/data/storage/question_bank_file_storage.dart';
 import '../../../../core/storage/learning_resource_file_storage.dart';
 import 'full_library_backup_exporter.dart';
 import 'full_library_backup_preparer.dart';
@@ -28,7 +35,9 @@ class FullLibraryBackupRestorer {
     Future<Directory> Function()? documentsDirectoryProvider,
     FullLibraryBackupPreparer preparer = const FullLibraryBackupPreparer(),
     FullLibraryBackupRecoveryJournal? recoveryJournal,
+    required SyncMetadataFactory metadataFactory,
   })  : _isar = isar,
+        _metadataFactory = metadataFactory,
         _preferences = preferences,
         _documentsDirectoryProvider =
             documentsDirectoryProvider ?? getApplicationDocumentsDirectory,
@@ -39,6 +48,7 @@ class FullLibraryBackupRestorer {
             );
 
   final Isar _isar;
+  final SyncMetadataFactory _metadataFactory;
   final SharedPreferences? _preferences;
   final Future<Directory> Function() _documentsDirectoryProvider;
   final FullLibraryBackupPreparer _preparer;
@@ -89,6 +99,9 @@ class FullLibraryBackupRestorer {
         fileStorage: LearningResourceFileStorage(
           documentsDirectoryProvider: _documentsDirectoryProvider,
         ),
+        questionBankFileStorage: QuestionBankFileStorage(
+          documentsDirectoryProvider: _documentsDirectoryProvider,
+        ),
         preferences: preferences,
       ).exportZip();
       await _recoveryJournal.savePendingSnapshot(recoverySnapshot);
@@ -105,7 +118,21 @@ class FullLibraryBackupRestorer {
       '${learningResources.path}/html_lessons',
     );
 
+    final questionBankRoot = Directory('${documents.path}/question_bank');
+    final activeQuestionBankDirectory =
+        Directory('${questionBankRoot.path}/sessions');
+
     final operationId = '${DateTime.now().microsecondsSinceEpoch}_$pid';
+    final questionBankStagingRoot = Directory(
+      '${questionBankRoot.path}/restore-staging-$operationId',
+    );
+    final questionBankStagingDirectory =
+        Directory('${questionBankStagingRoot.path}/sessions');
+    final questionBankRollbackRoot = Directory(
+      '${questionBankRoot.path}/restore-rollback-$operationId',
+    );
+    final questionBankRollbackDirectory =
+        Directory('${questionBankRollbackRoot.path}/sessions');
     final stagingRoot = Directory(
       '${learningResources.path}/restore-staging-$operationId',
     );
@@ -132,6 +159,10 @@ class FullLibraryBackupRestorer {
     final oldBookmarks = await _isar.bookmarkModels.where().findAll();
     final oldHistory = await _isar.historyModels.where().findAll();
     final oldResources = await _isar.learningResourceModels.where().findAll();
+    final oldQuestionBankFolders =
+        await _isar.questionBankFolderModels.where().findAll();
+    final oldQuestionBankSessions =
+        await _isar.questionBankSessionModels.where().findAll();
 
     final oldPreferenceValues = <String, Object>{};
     final previouslyPresentKeys =
@@ -146,12 +177,70 @@ class FullLibraryBackupRestorer {
     var activeHtmlDirectoryMoved = false;
     var stagedPdfDirectoryActivated = false;
     var stagedHtmlDirectoryActivated = false;
+    var activeQuestionBankDirectoryMoved = false;
+    var stagedQuestionBankDirectoryActivated = false;
     var databaseChanged = false;
     var preferencesChanged = false;
 
     try {
       await stagingPdfDirectory.create(recursive: true);
       await stagingHtmlDirectory.create(recursive: true);
+
+      if (prepared.includesQuestionBank) {
+        await questionBankStagingDirectory.create(recursive: true);
+
+        final sessionsByUuid = {
+          for (final session in prepared.questionBankSessions)
+            session.uuid: session,
+        };
+
+        for (final entry in prepared.questionBankSessionBytesByUuid.entries) {
+          final session = sessionsByUuid[entry.key];
+          if (session == null) {
+            throw StateError(
+              'No metadata exists for Question Bank session "${entry.key}".',
+            );
+          }
+
+          final expectedRelativePath =
+              'question_bank/sessions/${session.uuid}.zip';
+          if (session.relativeFilePath != expectedRelativePath) {
+            throw StateError(
+              'Unsupported Question Bank session path: '
+              '"${session.relativeFilePath}".',
+            );
+          }
+
+          final bytes = entry.value;
+          if (bytes.length != session.fileSizeBytes) {
+            throw FileSystemException(
+              'Question Bank session size does not match its metadata.',
+              session.relativeFilePath,
+            );
+          }
+
+          final file = File(
+            '${questionBankStagingDirectory.path}/${session.uuid}.zip',
+          );
+          await file.writeAsBytes(bytes, flush: true);
+
+          final writtenBytes = await file.readAsBytes();
+          if (writtenBytes.length != bytes.length) {
+            throw FileSystemException(
+              'Staged Question Bank session size verification failed.',
+              file.path,
+            );
+          }
+          for (var i = 0; i < bytes.length; i++) {
+            if (writtenBytes[i] != bytes[i]) {
+              throw FileSystemException(
+                'Staged Question Bank session content verification failed.',
+                file.path,
+              );
+            }
+          }
+        }
+      }
 
       final resourcesByUuid = {
         for (final resource in prepared.resources) resource.uuid: resource,
@@ -169,8 +258,7 @@ class FullLibraryBackupRestorer {
         final segments = resource.relativeFilePath.split('/');
         if (segments.length != 3 ||
             segments[0] != 'learning_resources' ||
-            (segments[1] != 'pdfs' &&
-                segments[1] != 'html_lessons')) {
+            (segments[1] != 'pdfs' && segments[1] != 'html_lessons')) {
           throw StateError(
             'Unsupported restored resource path: '
             '"${resource.relativeFilePath}".',
@@ -180,9 +268,8 @@ class FullLibraryBackupRestorer {
         final isHtmlLesson = segments[1] == 'html_lessons';
         final stagingDirectory =
             isHtmlLesson ? stagingHtmlDirectory : stagingPdfDirectory;
-        final expectedName = isHtmlLesson
-            ? '${resource.uuid}.zip'
-            : '${resource.uuid}.pdf';
+        final expectedName =
+            isHtmlLesson ? '${resource.uuid}.zip' : '${resource.uuid}.pdf';
 
         if (segments[2] != expectedName) {
           throw StateError(
@@ -231,7 +318,94 @@ class FullLibraryBackupRestorer {
       await stagingHtmlDirectory.rename(activeHtmlDirectory.path);
       stagedHtmlDirectoryActivated = true;
 
+      if (prepared.includesQuestionBank) {
+        await questionBankRollbackRoot.create(recursive: true);
+
+        if (await activeQuestionBankDirectory.exists()) {
+          await activeQuestionBankDirectory.rename(
+            questionBankRollbackDirectory.path,
+          );
+          activeQuestionBankDirectoryMoved = true;
+        }
+
+        // Activate even an empty directory: an explicitly empty Question
+        // Bank in a new backup must clear the previous session files.
+        await questionBankStagingDirectory.rename(
+          activeQuestionBankDirectory.path,
+        );
+        stagedQuestionBankDirectoryActivated = true;
+      }
+
       await _isar.writeTxn(() async {
+        if (!recoveringInterruptedRestore) {
+          Future<void> reconcileSync({
+            required String entityType,
+            required String uuid,
+            required void Function(SyncMetadataModel) assign,
+            required SyncMetadataModel restoredSync,
+          }) async {
+            final tombstone = await _isar.syncTombstoneModels
+                .filter()
+                .entityTypeEqualTo(entityType)
+                .entityUuidEqualTo(uuid)
+                .findFirst();
+
+            if (tombstone == null) return;
+
+            final restored = _metadataFactory.markRestored(
+              restored: SyncMetadataMapper.toDomain(restoredSync),
+              tombstone: SyncMetadataMapper.toDomain(tombstone.sync),
+            );
+            assign(SyncMetadataMapper.toModel(restored));
+          }
+
+          for (final record in prepared.taxonomy) {
+            await reconcileSync(
+              entityType: 'taxonomy',
+              uuid: record.uuid,
+              restoredSync: record.sync,
+              assign: (sync) => record.sync = sync,
+            );
+          }
+          for (final record in prepared.notes) {
+            await reconcileSync(
+              entityType: 'note',
+              uuid: record.uuid,
+              restoredSync: record.sync,
+              assign: (sync) => record.sync = sync,
+            );
+          }
+          for (final record in prepared.bookmarks) {
+            await reconcileSync(
+              entityType: 'bookmark',
+              uuid: record.uuid,
+              restoredSync: record.sync,
+              assign: (sync) => record.sync = sync,
+            );
+          }
+          for (final record in prepared.history) {
+            await reconcileSync(
+              entityType: 'history',
+              uuid: record.uuid,
+              restoredSync: record.sync,
+              assign: (sync) => record.sync = sync,
+            );
+          }
+          for (final resource in prepared.resources) {
+            if (resource.provenance != 'personal') continue;
+
+            // Older backups have no resource sync metadata. Give personal
+            // resources fresh local metadata before checking tombstones.
+            resource.sync ??= SyncMetadataMapper.toModel(_metadataFactory());
+            await reconcileSync(
+              entityType: 'learning_resource',
+              uuid: resource.uuid,
+              restoredSync: resource.sync!,
+              assign: (sync) => resource.sync = sync,
+            );
+          }
+        }
+
         await _isar.taxonomyNodeModels.clear();
         await _isar.noteModels.clear();
         await _isar.citationModels.clear();
@@ -239,12 +413,24 @@ class FullLibraryBackupRestorer {
         await _isar.historyModels.clear();
         await _isar.learningResourceModels.clear();
 
+        if (prepared.includesQuestionBank) {
+          await _isar.questionBankFolderModels.clear();
+          await _isar.questionBankSessionModels.clear();
+        }
+
         await _isar.taxonomyNodeModels.putAll(prepared.taxonomy);
         await _isar.noteModels.putAll(prepared.notes);
         await _isar.citationModels.putAll(prepared.citations);
         await _isar.bookmarkModels.putAll(prepared.bookmarks);
         await _isar.historyModels.putAll(prepared.history);
         await _isar.learningResourceModels.putAll(prepared.resources);
+
+        if (prepared.includesQuestionBank) {
+          await _isar.questionBankFolderModels
+              .putAll(prepared.questionBankFolders);
+          await _isar.questionBankSessionModels
+              .putAll(prepared.questionBankSessions);
+        }
       });
       databaseChanged = true;
 
@@ -304,12 +490,24 @@ class FullLibraryBackupRestorer {
             await _isar.historyModels.clear();
             await _isar.learningResourceModels.clear();
 
+            if (prepared.includesQuestionBank) {
+              await _isar.questionBankFolderModels.clear();
+              await _isar.questionBankSessionModels.clear();
+            }
+
             await _isar.taxonomyNodeModels.putAll(oldTaxonomy);
             await _isar.noteModels.putAll(oldNotes);
             await _isar.citationModels.putAll(oldCitations);
             await _isar.bookmarkModels.putAll(oldBookmarks);
             await _isar.historyModels.putAll(oldHistory);
             await _isar.learningResourceModels.putAll(oldResources);
+
+            if (prepared.includesQuestionBank) {
+              await _isar.questionBankFolderModels
+                  .putAll(oldQuestionBankFolders);
+              await _isar.questionBankSessionModels
+                  .putAll(oldQuestionBankSessions);
+            }
           });
         }
       } catch (e) {
@@ -319,8 +517,7 @@ class FullLibraryBackupRestorer {
       // Roll back each resource directory independently. Never overwrite
       // an old directory; first move any newly activated directory aside.
       try {
-        if (stagedPdfDirectoryActivated &&
-            await activePdfDirectory.exists()) {
+        if (stagedPdfDirectoryActivated && await activePdfDirectory.exists()) {
           final failedDirectory = Directory(
             '${learningResources.path}/restore-failed-$operationId/pdfs',
           );
@@ -345,8 +542,7 @@ class FullLibraryBackupRestorer {
       }
 
       try {
-        if (activePdfDirectoryMoved &&
-            await rollbackPdfDirectory.exists()) {
+        if (activePdfDirectoryMoved && await rollbackPdfDirectory.exists()) {
           await rollbackPdfDirectory.rename(activePdfDirectory.path);
         }
       } catch (e) {
@@ -354,9 +550,34 @@ class FullLibraryBackupRestorer {
       }
 
       try {
-        if (activeHtmlDirectoryMoved &&
-            await rollbackHtmlDirectory.exists()) {
+        if (activeHtmlDirectoryMoved && await rollbackHtmlDirectory.exists()) {
           await rollbackHtmlDirectory.rename(activeHtmlDirectory.path);
+        }
+      } catch (e) {
+        rollbackError ??= e;
+      }
+
+      // Restore Question Bank files independently, just like the resource
+      // directories above.
+      try {
+        if (stagedQuestionBankDirectoryActivated &&
+            await activeQuestionBankDirectory.exists()) {
+          final failedDirectory = Directory(
+            '${questionBankRoot.path}/restore-failed-$operationId/sessions',
+          );
+          await failedDirectory.parent.create(recursive: true);
+          await activeQuestionBankDirectory.rename(failedDirectory.path);
+        }
+      } catch (e) {
+        rollbackError ??= e;
+      }
+
+      try {
+        if (activeQuestionBankDirectoryMoved &&
+            await questionBankRollbackDirectory.exists()) {
+          await questionBankRollbackDirectory.rename(
+            activeQuestionBankDirectory.path,
+          );
         }
       } catch (e) {
         rollbackError ??= e;
@@ -382,6 +603,9 @@ class FullLibraryBackupRestorer {
       try {
         if (await stagingRoot.exists()) {
           await stagingRoot.delete(recursive: true);
+        }
+        if (await questionBankStagingRoot.exists()) {
+          await questionBankStagingRoot.delete(recursive: true);
         }
       } catch (_) {
         // Cleanup failure must not mask the restore result.
@@ -411,6 +635,9 @@ class FullLibraryBackupRestorer {
     // verification. Cleanup is deliberately after all active-state writes.
     if (await rollbackRoot.exists()) {
       await rollbackRoot.delete(recursive: true);
+    }
+    if (await questionBankRollbackRoot.exists()) {
+      await questionBankRollbackRoot.delete(recursive: true);
     }
   }
 

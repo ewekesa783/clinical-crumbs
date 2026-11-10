@@ -2,6 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar/isar.dart';
+import 'package:medvault_app/core/database/sync_tombstone_model.dart';
+import 'package:medvault_app/core/time/clock.dart';
+import 'package:medvault_app/core/sync/sync_metadata_factory.dart';
+import 'package:medvault_app/core/storage/device_identity.dart';
 import 'package:medvault_app/core/sync/sync_metadata.dart';
 import 'package:medvault_app/features/library/data/models/taxonomy_node_model.dart';
 import 'package:medvault_app/features/library/data/repositories/isar_taxonomy_repository.dart';
@@ -26,10 +30,16 @@ void main() {
     // established during MV-IP-001 Task A.1A.
     tempDir = await Directory.systemTemp.createTemp('medvault_isar_test_');
     isar = await Isar.open(
-      [TaxonomyNodeModelSchema],
+      [TaxonomyNodeModelSchema, SyncTombstoneModelSchema],
       directory: tempDir.path,
     );
-    repository = IsarTaxonomyRepository(isar);
+    repository = IsarTaxonomyRepository(
+      isar,
+      SyncMetadataFactory(
+        deviceIdentity: const DeviceIdentity(deviceId: 'test-device'),
+        clock: const SystemClock(),
+      ),
+    );
   });
 
   tearDown(() async {
@@ -137,5 +147,37 @@ void main() {
 
     await repository.save(first);
     expect(() => repository.save(duplicateSlug), throwsStateError);
+  });
+
+  test('deleting a taxonomy node creates a sync tombstone', () async {
+    final node = TaxonomyNode(
+      uuid: 'deleted-node',
+      parentUuid: null,
+      path: 'deleted-node',
+      depth: 0,
+      nodeType: NodeType.subject,
+      title: 'User-created subject',
+      slug: 'user-created-subject',
+      sortOrder: 0,
+      noteCount: 0,
+      isUserCreated: true,
+      createdAt: DateTime.utc(2026, 1, 1),
+      updatedAt: DateTime.utc(2026, 1, 1),
+      sync: _sync(),
+    );
+
+    await repository.save(node);
+    await repository.deleteByUuid('deleted-node');
+
+    expect(await repository.getByUuid('deleted-node'), isNull);
+
+    final tombstone = isar.syncTombstoneModels
+        .getByEntityTypeEntityUuidSync('taxonomy', 'deleted-node');
+
+    expect(tombstone, isNotNull);
+    expect(tombstone!.sync.isDeleted, isTrue);
+    expect(tombstone.sync.isDirty, isTrue);
+    expect(tombstone.sync.syncRevision, 2);
+    expect(tombstone.sync.deviceId, 'test-device');
   });
 }

@@ -90,6 +90,29 @@ class LearningResourceFileStorage {
     return '$_managedDirectoryName/$_htmlLessonDirectoryName/$fileName';
   }
 
+  /// Returns a managed HTML lesson package, or null if it is missing.
+  ///
+  /// Invalid paths still throw [ArgumentError].
+  Future<File?> tryResolveHtmlLessonPackage(String relativeFilePath) async {
+    final segments = relativeFilePath.split(RegExp(r'[/\\]'));
+
+    if (segments.length != 3 ||
+        segments[0] != _managedDirectoryName ||
+        segments[1] != _htmlLessonDirectoryName ||
+        !RegExp(r'^[0-9a-fA-F-]+\.zip$').hasMatch(segments[2])) {
+      throw ArgumentError.value(
+        relativeFilePath,
+        'relativeFilePath',
+        'Expected a path inside managed HTML lesson storage.',
+      );
+    }
+
+    final directory = await _htmlLessonDirectory();
+    final file = File('${directory.path}/${segments[2]}');
+
+    return await file.exists() ? file : null;
+  }
+
   /// Resolves a managed HTML lesson ZIP package for reading.
   ///
   /// Paths outside the dedicated HTML lesson directory are rejected.
@@ -344,6 +367,31 @@ class LearningResourceFileStorage {
       }
       rethrow;
     }
+  }
+
+  /// Returns a managed PDF, or null if it is missing.
+  ///
+  /// Invalid paths still throw [ArgumentError].
+  Future<File?> tryResolvePdf(String relativeFilePath) async {
+    final segments = relativeFilePath.split(RegExp(r'[/\\]'));
+
+    if (segments.length != 3 ||
+        segments[0] != _managedDirectoryName ||
+        segments[1] != _pdfDirectoryName ||
+        segments[2].isEmpty ||
+        segments[2] == '.' ||
+        segments[2] == '..') {
+      throw ArgumentError.value(
+        relativeFilePath,
+        'relativeFilePath',
+        'Expected a path inside MedVault managed PDF storage.',
+      );
+    }
+
+    final directory = await _pdfDirectory();
+    final file = File('${directory.path}/${segments[2]}');
+
+    return await file.exists() ? file : null;
   }
 
   Future<File> resolvePdf(String relativeFilePath) async {

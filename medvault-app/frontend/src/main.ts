@@ -1,20 +1,32 @@
 import './style.css'
+import { applyAppFontScale } from './lib/app-font-scale'
+import { Capacitor } from '@capacitor/core'
+import { App } from '@capacitor/app'
+import { Browser } from '@capacitor/browser'
 import starterLibraryArchiveUrl from '../../assets/bootstrap/medvault-starter-library.zip?url'
 import { installStarterLibrary } from './lib/library/starter-library'
+import { getInstalledContentVersion } from './lib/library/remote-content-updater'
 import {
-  checkRemoteContentUpdate,
-  getInstalledContentVersion,
-  installRemoteContentUpdate,
-} from './lib/library/remote-content-updater'
-import { goBackInLibrary, handleLibraryClick, openLibraryResource, renderLibraryPage } from './lib/library/library-page'
+  getNotifications,
+  getUnreadNotificationCount,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from './lib/notifications/notification-store'
+import {
+  checkAndInstallContentUpdate,
+  subscribeToContentUpdates,
+} from './lib/library/content-update-coordinator'
+import { goBackInLibrary, handleLibraryClick, openLibraryResource, renderLibraryPage, updateActiveLessonReadingPreferences } from './lib/library/library-page'
 import { getReadingHistory } from './lib/library/reading-history'
 import { getReadingPreferences, saveReadingPreferences } from './lib/library/reading-preferences'
 import { clearAllBookmarks, getBookmarks } from './lib/library/bookmarks'
 import { searchLibraryAndNotes } from './lib/library/search'
-import { auth } from './lib/auth'
-import { isSupabaseConfigured } from './lib/supabase'
+import { androidAuthCallbackUrl, auth } from './lib/auth'
+import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { QuestionBankPage } from './lib/question-bank/question-bank-page'
 import { QuestionBankReader } from './lib/question-bank/question-bank-reader'
+import { OscePage } from './lib/osce/osce-page'
+import { OsceReader } from './lib/osce/osce-reader'
 import { getQuestionBankDashboardStats } from './lib/question-bank/dashboard-stats'
 import {
   getAllLessonProgress,
@@ -25,14 +37,52 @@ import {
   questionBankSessionRepository,
 } from './lib/question-bank/repositories'
 
+const isAndroidApp = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+
+let lastAutomaticContentCheckAt = 0
+
+function runAutomaticContentUpdateCheck(): void {
+  const now = Date.now()
+  if (now - lastAutomaticContentCheckAt < 60_000) return
+
+  lastAutomaticContentCheckAt = now
+  void checkAndInstallContentUpdate('automatic').catch((error) => {
+    console.error('Automatic content update check failed:', error)
+  })
+}
+
+
+document.documentElement.classList.toggle('is-android-app', isAndroidApp)
+
 const app = document.querySelector<HTMLDivElement>('#app')
 
 if (!app) {
   throw new Error('Application root element was not found.')
 }
 
+applyAppFontScale(getReadingPreferences().fontScale)
+
 app.innerHTML = `
   <div class="app-shell">
+    <div class="android-drawer-backdrop" data-android-drawer-backdrop hidden></div>
+    <aside class="android-drawer" id="android-navigation-drawer" aria-label="Main navigation" aria-hidden="true" inert>
+      <div class="android-drawer-brand">
+        <img src="/assets/branding/clinical_crumbs_logo.png" alt="" />
+        <span>Clinical Crumbs</span>
+      </div>
+      <div class="android-drawer-account" data-drawer-account-status>Checking account status…</div>
+      <nav class="android-drawer-nav" aria-label="Main navigation">
+        <a class="nav-item active" href="#" data-page="home"><span class="nav-icon">⌂</span><span>Home</span></a>
+        <a class="nav-item" href="#" data-page="library"><span class="nav-icon">▤</span><span>Library</span></a>
+        <a class="nav-item" href="#" data-page="question-bank"><span class="nav-icon">▦</span><span>Quiz</span></a>
+        <a class="nav-item" href="#" data-page="osce"><span class="nav-icon">✓</span><span>OSCE</span></a>
+      </nav>
+      <nav class="android-drawer-nav android-drawer-preferences" aria-label="Preferences">
+        <a class="nav-item" href="#" data-page="settings"><span class="nav-icon">⚙</span><span>Settings</span></a>
+      </nav>
+      <div class="android-drawer-version">v1.0.4</div>
+    </aside>
+
     <aside class="sidebar">
       <a class="brand" href="#" aria-label="Clinical Crumbs home">
         <img
@@ -57,6 +107,10 @@ app.innerHTML = `
           <a class="nav-item" href="#" data-page="question-bank">
             <span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h5M8 16h8"/></svg></span>
             <span>Question Bank</span>
+          </a>
+          <a class="nav-item" href="#" data-page="osce">
+            <span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.8h6V4M8.5 12l2.2 2.2 4.8-5"/></svg></span>
+            <span>OSCE</span>
           </a>
           <a class="nav-item" href="#" data-page="bookmarks">
             <span class="nav-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.75h12v16.5l-6-4-6 4z"/></svg></span>
@@ -109,8 +163,35 @@ app.innerHTML = `
         </div>
 
         <div class="topbar-actions">
-          <button class="icon-button theme-toggle" type="button" aria-label="Toggle colour theme">
-            ◐
+          <button class="android-menu-toggle" type="button" data-android-menu-toggle
+            aria-label="Open navigation menu" aria-expanded="false"
+            aria-controls="android-navigation-drawer">
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none"
+              stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </button>
+          <button class="mobile-search-toggle" type="button"
+            aria-label="Open library search" aria-expanded="false"
+            aria-controls="library-search-input">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
+              stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10.8" cy="10.8" r="6.8"/>
+              <path d="m16 16 4.5 4.5"/>
+            </svg>
+          </button>
+          <button class="notification-button" type="button"
+            data-notifications-toggle aria-label="Notifications" aria-expanded="false"
+            aria-controls="notifications-panel">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none"
+              stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
+              <path d="M10 21h4"/>
+            </svg>
+            <span class="notification-badge" data-notification-count hidden></span>
           </button>
           <button class="profile-button" type="button" aria-label="Open account panel">
             ?
@@ -120,11 +201,9 @@ app.innerHTML = `
 
       <div class="dashboard-content">
         <section class="welcome-section">
-          <p class="eyebrow">YOUR LEARNING SPACE</p>
-          <h1>Welcome back.</h1>
-          <p class="welcome-subtitle">
-            Smart. Small. Essential.
-          </p>
+          <p class="eyebrow"><i></i><span>YOUR LEARNING SPACE</span></p>
+          <h1 class="title">Welcome back</h1>
+          <p class="subtitle">Pick up where you left off.</p>
         </section>
 
         <section class="dashboard-grid dashboard-grid-top" aria-label="Your learning activity">
@@ -132,13 +211,13 @@ app.innerHTML = `
             <div class="resume-copy">
               <div class="resume-kicker">
                 <span class="resume-play-icon" aria-hidden="true">▶</span>
-                RESUME READING
+                <span>RESUME READING</span>
               </div>
               <div class="resume-content">
                 <h2 data-resume-title>Resume Reading</h2>
-                <p>Note</p>
+                <p data-resume-kind>Note</p>
               </div>
-              <button class="card-action resume-action" type="button">
+              <button class="card-action resume-action" type="button" disabled>
                 Continue reading <span aria-hidden="true">→</span>
               </button>
             </div>
@@ -266,10 +345,35 @@ app.innerHTML = `
         </section>
       </div>
     </main>
+
+    <nav class="mobile-bottom-nav" aria-label="Main navigation">
+      <a class="nav-item mobile-nav-item active" href="#" data-page="home" aria-label="Home">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 10 8.5-7 8.5 7"/><path d="M5.5 9v11h13V9"/><path d="M9.5 20v-6h5v6"/></svg></span>
+        <span>Home</span>
+      </a>
+      <a class="nav-item mobile-nav-item" href="#" data-page="library" aria-label="Library">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4.5h6a3 3 0 0 1 3 3v13a3 3 0 0 0-3-3H4z"/><path d="M20 4.5h-4a3 3 0 0 0-3 3v13a3 3 0 0 1 3-3h4z"/></svg></span>
+        <span>Library</span>
+      </a>
+      <a class="nav-item mobile-nav-item" href="#" data-page="question-bank" aria-label="Quiz">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h8M8 12h5M8 16h8"/></svg></span>
+        <span>Quiz</span>
+      </a>
+      <a class="nav-item mobile-nav-item" href="#" data-page="osce" aria-label="OSCE">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.8h6V4M8.5 12l2.2 2.2 4.8-5"/></svg></span>
+        <span>OSCE</span>
+      </a>
+      <a class="nav-item mobile-nav-item" href="#" data-page="bookmarks" aria-label="Saved">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.75h12v16.5l-6-4-6 4z"/></svg></span>
+        <span>Saved</span>
+      </a>
+      <a class="nav-item mobile-nav-item" href="#" data-page="history" aria-label="Recent">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4.5v5h5"/><path d="M12 7v5l3.5 2"/></svg></span>
+        <span>Recent</span>
+      </a>
+    </nav>
   </div>
 `
-
-const themeToggle = document.querySelector<HTMLButtonElement>('.theme-toggle')
 
 const themeOptions = {
   'cream-light': {
@@ -359,27 +463,25 @@ function applyTheme(themeId: ThemeId, persist = true) {
     }
   }
 
-  if (themeToggle) {
-    const pairedTheme = selectedTheme.paired
-    themeToggle.disabled = pairedTheme === null
-    themeToggle.setAttribute(
-      'aria-label',
-      pairedTheme
-        ? `Switch to ${themeOptions[pairedTheme].label}`
-        : 'No alternate Lavender theme is available yet',
-    )
-    themeToggle.title = pairedTheme
-      ? `Switch to ${themeOptions[pairedTheme].label}`
-      : 'Lavender currently has one mode'
-  }
 }
 
 applyTheme(activeThemeId, false)
 
-themeToggle?.addEventListener('click', () => {
-  const pairedTheme = themeOptions[activeThemeId].paired
-  if (pairedTheme) applyTheme(pairedTheme)
-})
+if (isAndroidApp) {
+  const openingScreen = document.createElement('div')
+  openingScreen.className = 'android-brand-opening'
+  openingScreen.setAttribute('aria-label', 'Clinical Crumbs')
+  openingScreen.innerHTML = `
+    <img src="/assets/branding/clinical_crumbs_logo.png" alt="Clinical Crumbs" />
+    <p>Smart. Small. Essential.</p>
+  `
+  document.body.append(openingScreen)
+
+  window.setTimeout(() => {
+    openingScreen.classList.add('is-dismissed')
+    window.setTimeout(() => openingScreen.remove(), 250)
+  }, 1500)
+}
 
 const dashboardContent = document.querySelector<HTMLDivElement>('.dashboard-content')
 
@@ -434,6 +536,7 @@ if (dashboardContent) {
       ) return
 
       await renderLibraryPage(libraryContainer)
+      updateSearchPresentation()
       libraryContainer.querySelector<HTMLElement>(
         '[data-library-node], [data-library-resource]',
       )?.focus()
@@ -479,6 +582,11 @@ if (dashboardContent) {
       title: 'Question Bank.',
       subtitle: 'Test and strengthen your clinical knowledge.',
       message: 'The Question Bank is not available in the web library yet.',
+    },
+    osce: {
+      title: 'OSCE Practice.',
+      subtitle: 'Prepare for clinical examinations and practise station skills.',
+      message: 'Your imported OSCE curricula and stations will appear here.',
     },
     settings: {
       title: 'Settings.',
@@ -551,24 +659,39 @@ if (dashboardContent) {
     })[character] ?? character)
   }
 
+  function dashboardResourceType(format: 'pdf' | 'htmlLesson'): string {
+    return format === 'pdf' ? 'NOTE' : 'LESSON'
+  }
+
   async function renderRecentReadingHistory() {
     const target = dashboardContent?.querySelector<HTMLElement>('[data-recent-reading-history]')
     if (!target) return
 
     try {
       const entries = await getReadingHistory(4)
-
       const latestEntry = entries[0]
+
       const resumeTitle = dashboardContent?.querySelector<HTMLElement>('[data-resume-title]')
+      const resumeKind = dashboardContent?.querySelector<HTMLElement>('[data-resume-kind]')
       const resumeAction = dashboardContent?.querySelector<HTMLButtonElement>('.resume-action')
+      const count = dashboardContent?.querySelector<HTMLElement>('[data-reading-count]')
+
+      if (count) count.textContent = `${entries.length} RECENT`
 
       if (latestEntry) {
         if (resumeTitle) resumeTitle.textContent = latestEntry.title
+        if (resumeKind) resumeKind.textContent = dashboardResourceType(latestEntry.format)
         if (resumeAction) {
           resumeAction.dataset.recentResource = latestEntry.resourceUuid
+          resumeAction.disabled = false
         }
-      } else if (resumeAction) {
-        delete resumeAction.dataset.recentResource
+      } else {
+        if (resumeTitle) resumeTitle.textContent = 'Resume Reading'
+        if (resumeKind) resumeKind.textContent = 'Note'
+        if (resumeAction) {
+          delete resumeAction.dataset.recentResource
+          resumeAction.disabled = true
+        }
       }
 
       if (!entries.length) {
@@ -577,9 +700,9 @@ if (dashboardContent) {
       }
 
       target.innerHTML = entries.map(entry => `
-        <button class="recent-note" type="button" data-recent-resource="${escapeHistoryText(entry.resourceUuid)}">
-          <strong>${escapeHistoryText(entry.title)}</strong>
-          <span class="recent-note-arrow">↗</span>
+        <button class="item" type="button" data-recent-resource="${escapeHistoryText(entry.resourceUuid)}">
+          <div class="type">${dashboardResourceType(entry.format)}</div>
+          <div class="name">${escapeHistoryText(entry.title)}</div>
         </button>
       `).join('')
     } catch (error) {
@@ -592,9 +715,14 @@ if (dashboardContent) {
     if (!target) return
 
     try {
-      const entries = (await getBookmarks()).slice(0, 4)
+      const allEntries = await getBookmarks()
+      const entries = allEntries.slice(0, 4)
+
       target = dashboardContent?.querySelector<HTMLElement>('[data-dashboard-bookmarks]')
       if (!target) return
+
+      const count = dashboardContent?.querySelector<HTMLElement>('[data-bookmark-count]')
+      if (count) count.textContent = `${allEntries.length} SAVED`
 
       if (!entries.length) {
         target.innerHTML = '<p class="recent-history-empty">No bookmarks yet. Save a resource while reading to find it here.</p>'
@@ -602,9 +730,10 @@ if (dashboardContent) {
       }
 
       target.innerHTML = entries.map(entry => `
-        <button class="recent-note" type="button" data-bookmark-resource="${escapeHistoryText(entry.resourceUuid)}">
-          <strong>${escapeHistoryText(entry.title)}</strong>
-          <span class="recent-note-arrow">↗</span>
+        <button class="item" type="button" data-bookmark-resource="${escapeHistoryText(entry.resourceUuid)}">
+          <svg class="ribbon" viewBox="0 0 12 18" aria-hidden="true"><path d="M0 0h12v18l-6-4.5L0 18z"/></svg>
+          <div class="type">${dashboardResourceType(entry.format)}</div>
+          <div class="name">${escapeHistoryText(entry.title)}</div>
         </button>
       `).join('')
     } catch (error) {
@@ -615,7 +744,7 @@ if (dashboardContent) {
   }
 
 
-  async function renderQuestionBankDashboard() {
+    async function renderQuestionBankDashboard() {
     const host = dashboardContent?.querySelector<HTMLElement>(
       '[data-question-bank-dashboard]',
     )
@@ -636,7 +765,11 @@ if (dashboardContent) {
         String(today.getMonth() + 1).padStart(2, '0'),
         String(today.getDate()).padStart(2, '0'),
       ].join('-')
-      const dailyQueueStorageKey = 'clinical-crumbs:question-of-day'
+      const currentUserResponse = accountUser?.id ? null : await auth.currentUser
+      const dailyQuestionUserId =
+        accountUser?.id ?? currentUserResponse?.data.user?.id ?? 'anonymous'
+      const dailyQueueStorageKey =
+        `clinical-crumbs:question-of-day:${dailyQuestionUserId}`
 
       type DailyQuestionId = { sessionUuid: string; questionId: string }
       type DailyQuestionQueue = {
@@ -688,21 +821,43 @@ if (dashboardContent) {
         console.warn('Could not restore the daily question queue.', error)
       }
 
-      if (!dailyQueue || (dailyQueue.questionIds.length === 0 && stats.questions.length > 0)) {
-        const shuffled = [...stats.questions]
+      const targetDailyQuestionCount = Math.min(5, stats.questions.length)
+
+      const shuffleQuestions = (items: typeof stats.questions) => {
+        const shuffled = [...items]
         for (let i = shuffled.length - 1; i > 0; i--) {
           const j = Math.floor(Math.random() * (i + 1))
           ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
         }
+        return shuffled
+      }
+
+      if (!dailyQueue || dailyQueue.questionIds.length === 0) {
+        const shuffled = shuffleQuestions(stats.questions)
 
         dailyQueue = {
           dateKey,
-          questionIds: shuffled.slice(0, 5).map((question) => ({
+          questionIds: shuffled.slice(0, targetDailyQuestionCount).map((question) => ({
             sessionUuid: question.sessionUuid,
             questionId: question.questionId,
           })),
           currentIndex: 0,
         }
+      } else if (dailyQueue.questionIds.length < targetDailyQuestionCount) {
+        const selectedKeys = new Set(dailyQueue.questionIds.map(questionKey))
+        const remaining = shuffleQuestions(
+          stats.questions.filter((question) => !selectedKeys.has(questionKey(question))),
+        )
+
+        dailyQueue.questionIds.push(
+          ...remaining.slice(
+            0,
+            targetDailyQuestionCount - dailyQueue.questionIds.length,
+          ).map((question) => ({
+            sessionUuid: question.sessionUuid,
+            questionId: question.questionId,
+          })),
+        )
       }
 
       dailyQueue ??= { dateKey, questionIds: [], currentIndex: 0 }
@@ -964,6 +1119,9 @@ if (dashboardContent) {
         </section>
         <section class="dashboard-card reading-history-page">
           ${entries.length ? `
+            <button class="card-action" type="button" data-clear-bookmarks>
+              Clear all bookmarks <span aria-hidden="true">×</span>
+            </button>
             <div class="reading-history-list">
               ${entries.map(entry => `
                 <button class="reading-history-entry" type="button" data-bookmark-resource="${escapeHistoryText(entry.resourceUuid)}">
@@ -1032,6 +1190,11 @@ let questionBankReader: QuestionBankReader | null = null
 let questionBankView: DocumentFragment | null = null
 let questionBankReaderView: DocumentFragment | null = null
 
+let oscePage: OscePage | null = null
+let osceReader: OsceReader | null = null
+let osceView: DocumentFragment | null = null
+let osceReaderView: DocumentFragment | null = null
+
 dashboardContent.addEventListener('question-bank-open-session', (event: Event) => {
   const detail = (event as CustomEvent<{ uuid: string }>).detail
   if (!detail?.uuid) return
@@ -1046,12 +1209,47 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
     questionBankReader = null
 
     if (returnToHome) {
-      navigateTo('home')
+      void navigateTo('question-bank')
     } else {
       void questionBankPage?.render()
     }
   })
   void questionBankReader.open(detail.uuid)
+})
+
+dashboardContent.addEventListener('osce-open-station', (event: Event) => {
+  const detail = (event as CustomEvent<{
+    packageUuid: string
+    sectionId: string
+    stationId: string
+  }>).detail
+
+  if (!detail?.packageUuid || !detail.sectionId || !detail.stationId) return
+
+  osceReader?.destroy()
+  osceView = document.createDocumentFragment()
+  while (dashboardContent.firstChild) {
+    osceView.append(dashboardContent.firstChild)
+  }
+
+  document.querySelector('.app-shell')?.classList.add('osce-reader-active')
+
+  osceReader = new OsceReader(dashboardContent, () => {
+    osceReader?.destroy()
+    osceReader = null
+    document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
+
+    if (osceView) {
+      dashboardContent.replaceChildren(osceView)
+      osceView = null
+    }
+  })
+
+  void osceReader.open(
+    detail.packageUuid,
+    detail.sectionId,
+    detail.stationId,
+  )
 })
 
   function renderSettingsPage() {
@@ -1064,15 +1262,14 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
           class="theme-choice${selected ? ' is-selected' : ''}"
           type="button"
           data-theme-choice="${id}"
+          aria-label="${theme.label}. ${theme.description}"
+          title="${theme.description}"
           aria-pressed="${selected}"
         >
           <span class="theme-choice-preview theme-preview-${id}" aria-hidden="true">
             <span></span><span></span><span></span>
           </span>
-          <span class="theme-choice-copy">
-            <strong>${theme.label}</strong>
-            <small>${theme.description}</small>
-          </span>
+          <span class="theme-choice-copy"><strong>${theme.label}</strong></span>
           <span class="theme-choice-indicator" aria-hidden="true">${selected ? '✓' : ''}</span>
         </button>
       `
@@ -1100,8 +1297,8 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
         </div>
 
         <p class="settings-theme-note">
-          The theme is saved on this device. Use the theme control in the top bar
-          to switch between light and dark modes when both are available.
+          The theme is saved on this device. Choose the appearance that suits
+          your reading environment.
         </p>
       </section>
 
@@ -1115,22 +1312,33 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
         </div>
 
         <div class="settings-reading-preferences">
-          <label class="settings-preference-row">
-            <span>
-              <strong>Text size</strong>
-              <small>Choose a comfortable reading size.</small>
-            </span>
-            <select data-reading-text-size aria-label="Reading text size">
-              <option value="small">Small</option>
-              <option value="medium">Medium</option>
-              <option value="large">Large</option>
-            </select>
-          </label>
+          <div class="settings-font-row">
+            <div class="settings-font-copy">
+              <strong>Font size</strong>
+              <small>Adjust text size throughout the app.</small>
+            </div>
+            <div class="settings-font-control">
+              <output data-reading-font-scale-value for="reading-font-scale">100%</output>
+              <input
+                id="reading-font-scale"
+                type="range"
+                min="80"
+                max="140"
+                step="5"
+                value="100"
+                data-reading-font-scale
+                aria-label="App font size"
+              >
+              <div class="settings-font-range-labels" aria-hidden="true">
+                <span>80%</span><span>140%</span>
+              </div>
+            </div>
+          </div>
 
           <label class="settings-preference-row">
             <span>
               <strong>Line spacing</strong>
-              <small>Adjust the space between lines.</small>
+              <small>Adjust the space between lines in HTML lessons.</small>
             </span>
             <select data-reading-line-spacing aria-label="Reading line spacing">
               <option value="compact">Compact</option>
@@ -1141,7 +1349,7 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
         </div>
 
         <p class="settings-theme-note">
-          These preferences are saved on this device and apply to HTML lessons.
+          Your font size is saved on this device and applies across the app and HTML lessons.
           PDF documents keep their independent zoom controls.
         </p>
       </section>
@@ -1170,38 +1378,38 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
             <button class="account-secondary-action settings-update-button" type="button" data-check-content-updates>
               Check for updates
             </button>
-            <button
-              class="account-primary-action settings-update-button"
-              type="button"
-              data-install-content-update
-              hidden
-            >
-              Install update
-            </button>
           </div>
         </div>
       </section>
     `
 
     const readingPreferences = getReadingPreferences()
-    const textSizeSelect = dashboardContent.querySelector<HTMLSelectElement>(
-      '[data-reading-text-size]',
+    const fontScaleInput = dashboardContent.querySelector<HTMLInputElement>(
+      '[data-reading-font-scale]',
+    )
+    const fontScaleValue = dashboardContent.querySelector<HTMLOutputElement>(
+      '[data-reading-font-scale-value]',
     )
     const lineSpacingSelect = dashboardContent.querySelector<HTMLSelectElement>(
       '[data-reading-line-spacing]',
     )
 
-    if (textSizeSelect) textSizeSelect.value = readingPreferences.textSize
+    if (fontScaleInput) fontScaleInput.value = String(readingPreferences.fontScale)
+    if (fontScaleValue) fontScaleValue.value = `${readingPreferences.fontScale}%`
     if (lineSpacingSelect) lineSpacingSelect.value = readingPreferences.lineSpacing
 
     const saveCurrentReadingPreferences = () => {
-      saveReadingPreferences({
-        textSize: textSizeSelect?.value as 'small' | 'medium' | 'large',
+      const updatedPreferences = saveReadingPreferences({
+        fontScale: Number(fontScaleInput?.value ?? readingPreferences.fontScale),
         lineSpacing: lineSpacingSelect?.value as 'compact' | 'comfortable' | 'relaxed',
       })
+
+      if (fontScaleValue) fontScaleValue.value = `${updatedPreferences.fontScale}%`
+      applyAppFontScale(updatedPreferences.fontScale)
+      updateActiveLessonReadingPreferences(updatedPreferences)
     }
 
-    textSizeSelect?.addEventListener('change', saveCurrentReadingPreferences)
+    fontScaleInput?.addEventListener('input', saveCurrentReadingPreferences)
     lineSpacingSelect?.addEventListener('change', saveCurrentReadingPreferences)
 
     dashboardContent.querySelectorAll<HTMLButtonElement>('[data-theme-choice]').forEach(button => {
@@ -1222,9 +1430,6 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
     const checkUpdatesButton = dashboardContent.querySelector<HTMLButtonElement>(
       '[data-check-content-updates]',
     )
-    const installUpdateButton = dashboardContent.querySelector<HTMLButtonElement>(
-      '[data-install-content-update]',
-    )
 
     const controlsAreCurrent = () =>
       Boolean(
@@ -1239,102 +1444,44 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
       }
     }
 
-    let checkInProgress = false
-    let installInProgress = false
+    let unsubscribeFromUpdates = () => {}
 
-    const checkForUpdates = async () => {
-      if (checkInProgress || installInProgress || !controlsAreCurrent()) return
-
-      checkInProgress = true
-      if (checkUpdatesButton) checkUpdatesButton.disabled = true
-      if (installUpdateButton) {
-        installUpdateButton.disabled = true
-        installUpdateButton.hidden = true
+    unsubscribeFromUpdates = subscribeToContentUpdates(updateState => {
+      if (!controlsAreCurrent()) {
+        unsubscribeFromUpdates()
+        return
       }
-      if (updateStatusElement) updateStatusElement.textContent = 'Checking for updates…'
 
-      try {
-        const result = await checkRemoteContentUpdate()
-        if (!controlsAreCurrent()) return
-
-        showInstalledVersion(result.installedVersion)
-
-        if (result.status === 'update-available') {
-          if (updateStatusElement) {
-            updateStatusElement.textContent =
-              `Version ${result.availableVersion} is available to install.`
-          }
-          if (installUpdateButton) installUpdateButton.hidden = false
-        } else if (updateStatusElement) {
-          updateStatusElement.textContent = 'Your content library is up to date.'
-        }
-      } catch (error) {
-        if (controlsAreCurrent() && updateStatusElement) {
-          updateStatusElement.textContent =
-            error instanceof Error
-              ? `Could not check for updates: ${error.message}`
-              : 'Could not check for content updates. Please try again.'
-        }
-      } finally {
-        checkInProgress = false
-        if (controlsAreCurrent()) {
-          if (checkUpdatesButton) checkUpdatesButton.disabled = false
-          if (installUpdateButton) installUpdateButton.disabled = false
-        }
+      if (updateState.installedVersion !== null) {
+        showInstalledVersion(updateState.installedVersion)
       }
-    }
 
-    checkUpdatesButton?.addEventListener('click', () => {
-      void checkForUpdates()
+      if (updateStatusElement) {
+        updateStatusElement.textContent = updateState.error
+          ? `${updateState.message} ${updateState.error}`
+          : updateState.message
+      }
+
+      const busy = ['checking', 'downloading', 'installing'].includes(
+        updateState.phase,
+      )
+
+      if (checkUpdatesButton) {
+        checkUpdatesButton.disabled = busy
+      }
     })
 
-    installUpdateButton?.addEventListener('click', async () => {
-      if (installInProgress || checkInProgress || !controlsAreCurrent()) return
-
-      installInProgress = true
-      installUpdateButton.disabled = true
-      if (checkUpdatesButton) checkUpdatesButton.disabled = true
-      if (updateStatusElement) {
-        updateStatusElement.textContent = 'Downloading and verifying the content update…'
-      }
-
-      try {
-        const result = await installRemoteContentUpdate()
-        if (!controlsAreCurrent()) return
-
-        showInstalledVersion(result.contentVersion)
-        if (updateStatusElement) {
-          updateStatusElement.textContent =
-            `Content successfully updated to version ${result.contentVersion}.`
-        }
-        installUpdateButton.hidden = true
-      } catch (error) {
-        if (controlsAreCurrent()) {
-          if (updateStatusElement) {
-            updateStatusElement.textContent =
-              error instanceof Error
-                ? `Installation failed: ${error.message} Check for updates and try again.`
-                : 'Installation failed. Check for updates and try again.'
-          }
-          installUpdateButton.hidden = true
-        }
-      } finally {
-        installInProgress = false
-        if (controlsAreCurrent()) {
-          installUpdateButton.disabled = false
-          if (checkUpdatesButton) checkUpdatesButton.disabled = false
-        }
-      }
+    checkUpdatesButton?.addEventListener('click', () => {
+      void checkAndInstallContentUpdate('manual').catch(() => undefined)
     })
 
     void getInstalledContentVersion()
       .then(showInstalledVersion)
       .catch(() => showInstalledVersion(null))
 
-    void checkForUpdates()
   }
 
-  function navigateTo(page: string): Promise<void> | undefined {
+  async function navigateTo(page: string): Promise<void | undefined> {
     if (!dashboardContent) return
 
     let pendingNavigation: Promise<void> | undefined
@@ -1365,6 +1512,20 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
       questionBankView = document.createDocumentFragment()
       while (dashboardContent.firstChild) {
         questionBankView.append(dashboardContent.firstChild)
+      }
+    }
+
+    if (currentPage === 'osce' && osceReader !== null && page !== 'osce') {
+      await osceReader.flushProgress()
+      document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
+      osceReaderView = document.createDocumentFragment()
+      while (dashboardContent.firstChild) {
+        osceReaderView.append(dashboardContent.firstChild)
+      }
+    } else if (currentPage === 'osce' && page !== 'osce') {
+      osceView = document.createDocumentFragment()
+      while (dashboardContent.firstChild) {
+        osceView.append(dashboardContent.firstChild)
       }
     }
 
@@ -1406,6 +1567,19 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
         questionBankPage = new QuestionBankPage(dashboardContent)
         void questionBankPage.render()
       }
+    } else if (page === 'osce') {
+      if (osceReaderView) {
+        dashboardContent.replaceChildren(osceReaderView)
+        document.querySelector('.app-shell')?.classList.add('osce-reader-active')
+        osceReaderView = null
+      } else if (osceView) {
+        dashboardContent.replaceChildren(osceView)
+        osceView = null
+      } else {
+        oscePage?.destroy()
+        oscePage = new OscePage(dashboardContent)
+        void oscePage.render()
+      }
     } else if (page === 'settings') {
       renderSettingsPage()
     } else if (selectedPage) {
@@ -1427,26 +1601,193 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
       item.classList.toggle('active', item.dataset.page === page)
     })
 
+    updateSearchPresentation()
     return pendingNavigation
   }
+
+  const androidDrawer = document.querySelector<HTMLElement>('#android-navigation-drawer')
+  const androidDrawerBackdrop = document.querySelector<HTMLElement>('[data-android-drawer-backdrop]')
+  const androidMenuToggle = document.querySelector<HTMLButtonElement>('[data-android-menu-toggle]')
+
+  const closeAndroidDrawer = () => {
+    if (!androidDrawer || !androidDrawerBackdrop || !androidMenuToggle) return
+    androidDrawer.classList.remove('is-open')
+    androidDrawer.setAttribute('aria-hidden', 'true')
+    androidDrawer.inert = true
+    androidDrawerBackdrop.hidden = true
+    androidMenuToggle.setAttribute('aria-expanded', 'false')
+  }
+
+  const openAndroidDrawer = () => {
+    if (!isAndroidApp || !androidDrawer || !androidDrawerBackdrop || !androidMenuToggle) return
+    androidDrawerBackdrop.hidden = false
+    androidDrawer.classList.add('is-open')
+    androidDrawer.setAttribute('aria-hidden', 'false')
+    androidDrawer.inert = false
+    androidMenuToggle.setAttribute('aria-expanded', 'true')
+  }
+
+  androidMenuToggle?.addEventListener('click', () => {
+    if (androidDrawer?.classList.contains('is-open')) {
+      closeAndroidDrawer()
+    } else {
+      openAndroidDrawer()
+    }
+  })
+
+  androidDrawerBackdrop?.addEventListener('click', closeAndroidDrawer)
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeAndroidDrawer()
+  })
 
   document.querySelectorAll<HTMLAnchorElement>('.nav-item[data-page]').forEach((item) => {
     item.addEventListener('click', (event) => {
       event.preventDefault()
+      closeAndroidDrawer()
       navigateTo(item.dataset.page ?? 'home')
     })
   })
 
+  document.querySelector<HTMLButtonElement>('[data-view-all-history]')
+    ?.addEventListener('click', () => { void navigateTo('history') })
+
+  document.querySelector<HTMLButtonElement>('[data-view-all-bookmarks]')
+    ?.addEventListener('click', () => { void navigateTo('bookmarks') })
+
+  window.addEventListener('clinical-crumbs:navigate-settings', () => {
+    void navigateTo('settings')
+  })
+
   const searchInput = document.querySelector<HTMLInputElement>('#library-search-input')
   const searchResults = document.querySelector<HTMLDivElement>('#search-results')
-  let searchDebounce: ReturnType<typeof setTimeout> | undefined
+  const mobileSearchToggle = document.querySelector<HTMLButtonElement>('.mobile-search-toggle')
+
   let activeSearchIndex = -1
+
+  function updateSearchPresentation() {
+    const activePage = document.querySelector<HTMLAnchorElement>(
+      '.nav-item[data-page].active',
+    )?.dataset.page
+
+    const libraryLevel = dashboardContent?.dataset.libraryLevel
+    const mode = activePage === 'home'
+      ? 'home'
+      : activePage === 'library' && libraryLevel === 'subjects'
+        ? 'library'
+        : activePage === 'library'
+          ? 'viewer'
+          : 'hidden'
+
+    document.documentElement.dataset.mobileSearchMode = mode
+
+    delete document.documentElement.dataset.mobileSearchOpen
+    mobileSearchToggle?.setAttribute('aria-expanded', 'false')
+    closeSearchResults()
+
+    if (searchInput) {
+      searchInput.value = ''
+      searchInput.blur()
+    }
+  }
+
+  mobileSearchToggle?.addEventListener('click', () => {
+    const root = document.documentElement
+    const isOpen = root.dataset.mobileSearchOpen === 'true'
+    root.dataset.mobileSearchOpen = String(!isOpen)
+    mobileSearchToggle.setAttribute('aria-expanded', String(!isOpen))
+
+    if (!isOpen) {
+      searchInput?.focus()
+    } else {
+      closeSearchResults()
+      searchInput?.blur()
+    }
+  })
+
+  updateSearchPresentation()
+
+  let searchDebounce: ReturnType<typeof setTimeout> | undefined
 
   function closeSearchResults() {
     if (!searchResults || !searchInput) return
     searchResults.hidden = true
     searchInput.setAttribute('aria-expanded', 'false')
     activeSearchIndex = -1
+  }
+
+  if (isAndroidApp) {
+    void App.addListener('backButton', async () => {
+      if (androidDrawer?.classList.contains('is-open')) {
+        closeAndroidDrawer()
+        return
+      }
+
+      if (accountOverlay?.classList.contains('is-open')) {
+        closeAccountPanel()
+        return
+      }
+
+      if (notificationsOverlay?.classList.contains('is-open')) {
+        closeNotificationsPanel()
+        return
+      }
+
+      if (searchResults && !searchResults.hidden) {
+        closeSearchResults()
+        return
+      }
+
+      const openPdfMenu = dashboardContent?.querySelector<HTMLDetailsElement>(
+        '.library-pdf-menu[open]',
+      )
+      if (openPdfMenu) {
+        openPdfMenu.open = false
+        return
+      }
+
+      if (questionBankReader) {
+        questionBankReader.goBack()
+        return
+      }
+
+      const activePage = document.querySelector<HTMLAnchorElement>(
+        '.nav-item[data-page].active',
+      )?.dataset.page
+
+      if (activePage === 'library' && dashboardContent) {
+        const moved = await goBackInLibrary(dashboardContent)
+        if (!moved) await navigateTo('home')
+        updateSearchPresentation()
+        return
+      }
+
+      if (activePage === 'question-bank') {
+        const moved = await questionBankPage?.goBack()
+        if (moved) return
+        await navigateTo('home')
+        return
+      }
+
+      if (activePage === 'osce') {
+        if (osceReader) {
+          await osceReader.goBack()
+          return
+        }
+
+        const moved = await oscePage?.goBack()
+        if (moved) return
+        await navigateTo('home')
+        return
+      }
+
+      if (activePage !== 'home') {
+        await navigateTo('home')
+        return
+      }
+
+      await App.exitApp()
+    })
   }
 
   function activateSearchResult(index: number) {
@@ -1611,12 +1952,29 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
     if (kind === 'resource') {
       await navigateTo('library')
       await openLibraryResource(uuid, dashboardContent)
+      updateSearchPresentation()
     }
   })
 
   document.addEventListener('click', event => {
     if (!(event.target instanceof Element)) return
-    if (!event.target.closest('.search-container')) closeSearchResults()
+    if (event.target.closest('.search-container, .mobile-search-toggle')) return
+
+    closeSearchResults()
+
+    if (searchInput && document.activeElement === searchInput) {
+      searchInput.blur()
+    }
+
+    const root = document.documentElement
+    const shouldDismissMobileSearch = isAndroidApp
+      ? root.dataset.mobileSearchMode !== 'library'
+      : root.dataset.mobileSearchMode === 'home'
+
+    if (shouldDismissMobileSearch && root.dataset.mobileSearchOpen === 'true') {
+      delete root.dataset.mobileSearchOpen
+      mobileSearchToggle?.setAttribute('aria-expanded', 'false')
+    }
   })
 
   dashboardContent.addEventListener('click', async (event) => {
@@ -1632,7 +1990,7 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
 
       try {
         await clearAllBookmarks()
-        await renderDashboardBookmarks()
+        await renderBookmarksPage()
       } catch (error) {
         window.alert(error instanceof Error ? error.message : 'Bookmarks could not be deleted.')
       }
@@ -1650,6 +2008,7 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
           document.querySelectorAll<HTMLAnchorElement>('.nav-item[data-page]').forEach(item => {
             item.classList.toggle('active', item.dataset.page === 'library')
           })
+          updateSearchPresentation()
         }
       } catch (error) {
         window.alert(error instanceof Error ? error.message : 'The learning material could not be opened.')
@@ -1659,9 +2018,12 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
 
     if (event.target.closest(
       '[data-library-home], [data-library-subject], [data-library-system], ' +
-      '[data-library-node], [data-library-resource], [data-library-viewer-back]',
+      '[data-library-node], [data-library-resource], [data-library-viewer-back], ' +
+      '[data-admin-create-node], [data-admin-edit-node], [data-admin-delete-node], ' +
+      '[data-admin-edit-resource], [data-admin-delete-resource]',
     )) {
       await handleLibraryClick(event.target, dashboardContent)
+      updateSearchPresentation()
       return
     }
 
@@ -1733,6 +2095,8 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
 
         if (!opened) {
           window.alert('Your last-read resource could not be found in the library.')
+        } else {
+          updateSearchPresentation()
         }
 
       } catch (error) {
@@ -1823,6 +2187,24 @@ dashboardContent.addEventListener('question-bank-open-session', (event: Event) =
   })
 }
 
+// Check without blocking the initial UI, then check again when the app returns.
+runAutomaticContentUpdateCheck()
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    runAutomaticContentUpdateCheck()
+  }
+})
+
+window.addEventListener('online', runAutomaticContentUpdateCheck)
+
+if (isAndroidApp) {
+  void App.addListener('appStateChange', ({ isActive }) => {
+    if (isActive) runAutomaticContentUpdateCheck()
+  }).catch((error) => {
+    console.error('Could not register Android app-state listener:', error)
+  })
+}
 
 // Account panel shared by the sidebar and top-right avatar.
 document.body.insertAdjacentHTML('beforeend', `
@@ -1839,15 +2221,40 @@ document.body.insertAdjacentHTML('beforeend', `
   </div>
 `)
 
+// Notification history shared across all app screens.
+document.body.insertAdjacentHTML('beforeend', `
+  <div class="notifications-overlay" data-notifications-overlay aria-hidden="true">
+    <section class="notifications-panel" id="notifications-panel"
+      role="dialog" aria-modal="true" aria-labelledby="notifications-panel-title">
+      <div class="notifications-heading">
+        <div>
+          <p class="eyebrow">CLINICAL CRUMBS</p>
+          <h2 id="notifications-panel-title">Notifications</h2>
+        </div>
+        <button class="notifications-close" type="button"
+          data-notifications-close aria-label="Close notifications">×</button>
+      </div>
+      <div class="notifications-toolbar">
+        <span data-notifications-summary>Recent activity</span>
+        <button type="button" data-notifications-mark-all>Mark all as read</button>
+      </div>
+      <div class="notifications-list" data-notifications-list aria-live="polite">
+        <div class="notifications-empty">Loading notifications…</div>
+      </div>
+    </section>
+  </div>
+`)
+
 const accountOverlay = document.querySelector<HTMLDivElement>('[data-account-overlay]')
 const accountBody = document.querySelector<HTMLDivElement>('[data-account-body]')
 const accountTriggers = document.querySelectorAll<HTMLButtonElement>(
   '.account-summary, .profile-button',
 )
 
-let accountUser: { email?: string; user_metadata?: Record<string, unknown> } | null = null
+let accountUser: { id?: string; email?: string; user_metadata?: Record<string, unknown> } | null = null
 let accountBusy = false
 let accountSyncMessage = ''
+let accountAuthError = ''
 
 function safeText(value: string): string {
   return value.replace(/[&<>"']/g, character => ({
@@ -1856,11 +2263,41 @@ function safeText(value: string): string {
   })[character] ?? character)
 }
 
+function accountAvatarMarkup(name: string, imageClass: string): string {
+  const metadata = accountUser?.user_metadata ?? {}
+  const candidate = metadata.avatar_url ?? metadata.picture
+  const photoUrl =
+    typeof candidate === 'string' && /^https?:\/\//i.test(candidate)
+      ? candidate
+      : ''
+
+  if (isAndroidApp && photoUrl) {
+    return `<img class="${imageClass}" src="${safeText(photoUrl)}" alt="" data-avatar-fallback="${safeText(name.charAt(0).toUpperCase() || '?')}" referrerpolicy="no-referrer" />`
+  }
+
+  return safeText(name.charAt(0).toUpperCase() || '?')
+}
+
+function attachAvatarFallbacks(root: ParentNode): void {
+  root.querySelectorAll<HTMLImageElement>('img[data-avatar-fallback]').forEach(image => {
+    image.addEventListener('error', () => {
+      image.replaceWith(document.createTextNode(image.dataset.avatarFallback ?? '?'))
+    }, { once: true })
+  })
+}
+
 function updateAccountIndicators() {
   const email = accountUser?.email ?? ''
   const summary = document.querySelector<HTMLElement>('.account-summary .account-copy')
   const avatar = document.querySelector<HTMLElement>('.account-summary .account-avatar')
   const profile = document.querySelector<HTMLElement>('.profile-button')
+  const drawerStatus = document.querySelector<HTMLElement>('[data-drawer-account-status]')
+
+  if (drawerStatus) {
+    drawerStatus.textContent = accountUser
+      ? `Signed in · ${email}`
+      : 'Signed out · Sign in to sync'
+  }
 
   if (summary) {
     summary.innerHTML = accountUser
@@ -1869,8 +2306,19 @@ function updateAccountIndicators() {
   }
 
   const initial = accountUser ? email.charAt(0).toUpperCase() : '?'
-  if (avatar) avatar.textContent = initial
-  if (profile) profile.textContent = initial
+  if (avatar) {
+    avatar.innerHTML = accountUser
+      ? accountAvatarMarkup(email, 'account-avatar-image')
+      : initial
+  }
+  if (profile) {
+    profile.innerHTML = accountUser
+      ? accountAvatarMarkup(email, 'profile-avatar-image')
+      : initial
+  }
+
+  if (avatar) attachAvatarFallbacks(avatar)
+  if (profile) attachAvatarFallbacks(profile)
 }
 
 function renderAccountPanel() {
@@ -1888,7 +2336,7 @@ function renderAccountPanel() {
 
     accountBody.innerHTML = `
       <div class="account-identity">
-        <span class="account-panel-avatar">${safeText(name.charAt(0).toUpperCase() || 'A')}</span>
+        <span class="account-panel-avatar">${accountAvatarMarkup(name, 'account-panel-avatar-image')}</span>
         <div><strong>${safeText(name)}</strong><span>${safeText(email)}</span></div>
       </div>
       <p class="account-status"><span></span> Signed in</p>
@@ -1907,10 +2355,13 @@ function renderAccountPanel() {
         <div><strong>Welcome to Clinical Crumbs</strong><span>Not signed in</span></div>
       </div>
       <p class="account-intro">Sign in to connect your Clinical Crumbs library and keep your learning in sync.</p>
+      ${accountAuthError ? `<p class="account-error">${safeText(accountAuthError)}</p>` : ""}
       <button class="account-primary-action" type="button" data-account-google>Continue with Google</button>
       <button class="account-secondary-action" type="button" data-account-email>Continue with email</button>
     `
   }
+
+  attachAvatarFallbacks(accountBody)
 }
 
 function openAccountPanel() {
@@ -1931,8 +2382,148 @@ accountOverlay?.addEventListener('click', event => {
   if (event.target === accountOverlay) closeAccountPanel()
 })
 
+const notificationsOverlay = document.querySelector<HTMLDivElement>('[data-notifications-overlay]')
+const notificationsList = document.querySelector<HTMLDivElement>('[data-notifications-list]')
+const notificationsToggle = document.querySelector<HTMLButtonElement>('[data-notifications-toggle]')
+const notificationsBadge = document.querySelector<HTMLElement>('[data-notification-count]')
+const notificationsSummary = document.querySelector<HTMLElement>('[data-notifications-summary]')
+const notificationsMarkAll = document.querySelector<HTMLButtonElement>('[data-notifications-mark-all]')
+
+function closeNotificationsPanel() {
+  notificationsOverlay?.classList.remove('is-open')
+  notificationsOverlay?.setAttribute('aria-hidden', 'true')
+  notificationsToggle?.setAttribute('aria-expanded', 'false')
+}
+
+async function refreshNotificationBadge() {
+  try {
+    const count = await getUnreadNotificationCount()
+    if (!notificationsBadge) return
+
+    notificationsBadge.textContent = count > 99 ? '99+' : String(count)
+    notificationsBadge.hidden = count === 0
+    notificationsToggle?.setAttribute(
+      'aria-label',
+      count > 0 ? `Notifications, ${count} unread` : 'Notifications',
+    )
+  } catch (error) {
+    console.error('Could not load notification count:', error)
+  }
+}
+
+function formatNotificationDate(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date)
+}
+
+async function renderNotifications() {
+  if (!notificationsList) return
+
+  notificationsList.innerHTML = '<div class="notifications-empty">Loading notifications…</div>'
+
+  try {
+    const notifications = await getNotifications()
+
+    if (notificationsSummary) {
+      notificationsSummary.textContent = notifications.length
+        ? `${notifications.length} recent ${notifications.length === 1 ? 'notification' : 'notifications'}`
+        : 'Recent activity'
+    }
+
+    if (notificationsMarkAll) {
+      notificationsMarkAll.disabled = !notifications.some(item => item.readAt === null)
+    }
+
+    if (notifications.length === 0) {
+      notificationsList.innerHTML = '<div class="notifications-empty">You’re all caught up. Updates and important activity will appear here.</div>'
+      return
+    }
+
+    notificationsList.innerHTML = notifications.map(notification => `
+      <button class="notification-item${notification.readAt === null ? ' is-unread' : ''}"
+        type="button" data-notification-id="${safeText(notification.id)}"
+        aria-label="${notification.readAt === null ? 'Unread: ' : ''}${safeText(notification.title)}">
+        <span class="notification-item-indicator" aria-hidden="true"></span>
+        <span class="notification-item-content">
+          <strong>${safeText(notification.title)}</strong>
+          <span>${safeText(notification.message)}</span>
+          <small>${safeText(formatNotificationDate(notification.createdAt))}</small>
+        </span>
+      </button>
+    `).join('')
+  } catch (error) {
+    console.error('Could not load notification history:', error)
+    notificationsList.innerHTML = '<div class="notifications-empty">Notifications could not be loaded. Please try again.</div>'
+  }
+}
+
+async function openNotificationsPanel() {
+  notificationsOverlay?.classList.add('is-open')
+  notificationsOverlay?.setAttribute('aria-hidden', 'false')
+  notificationsToggle?.setAttribute('aria-expanded', 'true')
+  await renderNotifications()
+}
+
+notificationsToggle?.addEventListener('click', () => {
+  if (notificationsOverlay?.classList.contains('is-open')) {
+    closeNotificationsPanel()
+  } else {
+    void openNotificationsPanel()
+  }
+})
+
+document.querySelector('[data-notifications-close]')?.addEventListener(
+  'click',
+  closeNotificationsPanel,
+)
+
+notificationsOverlay?.addEventListener('click', event => {
+  if (event.target === notificationsOverlay) closeNotificationsPanel()
+})
+
+notificationsList?.addEventListener('click', async event => {
+  if (!(event.target instanceof Element)) return
+  const item = event.target.closest<HTMLElement>('[data-notification-id]')
+  const id = item?.dataset.notificationId
+  if (!id) return
+
+  try {
+    await markNotificationRead(id)
+    await renderNotifications()
+    await refreshNotificationBadge()
+  } catch (error) {
+    console.error('Could not mark notification as read:', error)
+  }
+})
+
+notificationsMarkAll?.addEventListener('click', async () => {
+  try {
+    await markAllNotificationsRead()
+    await renderNotifications()
+    await refreshNotificationBadge()
+  } catch (error) {
+    console.error('Could not mark all notifications as read:', error)
+  }
+})
+
+window.addEventListener('clinical-crumbs:notifications-changed', () => {
+  void refreshNotificationBadge()
+  if (notificationsOverlay?.classList.contains('is-open')) {
+    void renderNotifications()
+  }
+})
+
+void refreshNotificationBadge()
+
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') closeAccountPanel()
+  if (event.key === 'Escape') {
+    closeAccountPanel()
+    closeNotificationsPanel()
+  }
 })
 
 accountBody?.addEventListener('click', async event => {
@@ -1974,13 +2565,15 @@ accountBody?.addEventListener('click', async event => {
     }
   } else if (event.target.closest('[data-account-google]')) {
     accountBusy = true
+    accountAuthError = ''
     renderAccountPanel()
 
     const { error } = await auth.signInWithGoogle()
+    accountBusy = false
     if (error) {
-      accountBusy = false
-      accountBody.innerHTML = `<p class="account-error">${safeText(error.message)}</p><button class="account-secondary-action" type="button" data-account-back>Back</button>`
+      accountAuthError = `Google sign-in could not start: ${error.message}`
     }
+    renderAccountPanel()
   } else if (event.target.closest('[data-account-email]')) {
     closeAccountPanel()
     window.dispatchEvent(new Event('clinical-crumbs:navigate-account-email'))
@@ -2002,8 +2595,90 @@ if (isSupabaseConfigured) {
   }
 
   auth.onStateChange((_event, session) => {
+
     accountUser = session?.user ?? null
     updateAccountIndicators()
     renderAccountPanel()
   })
+
+  if (isAndroidApp) {
+    let handledAuthCallbackUrl: string | null = null
+
+    const handleAuthCallback = async (url: string) => {
+      if (!url.startsWith(androidAuthCallbackUrl)) return
+
+
+      if (handledAuthCallbackUrl === url) return
+      handledAuthCallbackUrl = url
+      accountBusy = true
+      accountAuthError = ''
+      renderAccountPanel()
+
+      try {
+        const callbackUrl = new URL(url)
+        const callbackError =
+          callbackUrl.searchParams.get('error_description') ??
+          callbackUrl.searchParams.get('error')
+
+        if (callbackError) throw new Error(callbackError)
+
+        const code = callbackUrl.searchParams.get('code')
+        if (!code) {
+          throw new Error(
+            'The Google sign-in callback did not contain an authorization code.',
+          )
+        }
+
+        if (!supabase) {
+          throw new Error('Online account services are not configured.')
+        }
+
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code)
+        if (error) throw error
+
+
+        if (!data.session) {
+          throw new Error('Google sign-in returned without an authenticated session.')
+        }
+
+        await Browser.close().catch(() => undefined)
+        closeAccountPanel()
+        document.querySelector<HTMLAnchorElement>(
+          '.nav-item[data-page="home"]',
+        )?.click()
+      } catch (error) {
+        await Browser.close().catch(() => undefined)
+        accountBusy = false
+
+        const message = error instanceof Error
+          ? error.message
+          : 'Google sign-in could not be completed.'
+        accountAuthError = `Google sign-in failed: ${message}`
+
+        if (accountBody) {
+          renderAccountPanel()
+          accountBody.innerHTML +=
+            '<button class="account-secondary-action" type="button" data-account-back>Back</button>'
+          accountOverlay?.classList.add('is-open')
+          accountOverlay?.setAttribute('aria-hidden', 'false')
+        }
+      }
+    }
+
+    void App.addListener('appUrlOpen', ({ url }) => {
+      void handleAuthCallback(url)
+    }).catch((error) => {
+      console.error('Could not register Android appUrlOpen listener:', error)
+    })
+
+    void App.getLaunchUrl()
+      .then((launchUrl) => {
+        if (launchUrl?.url) {
+          void handleAuthCallback(launchUrl.url)
+        }
+      })
+      .catch((error) => {
+        console.error('Could not read the Android launch URL:', error)
+      })
+  }
 }

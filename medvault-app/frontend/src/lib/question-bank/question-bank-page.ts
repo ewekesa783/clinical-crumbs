@@ -2,7 +2,6 @@ import {
   questionBankFolderRepository,
   questionBankSessionRepository,
 } from './repositories'
-import { importQuestionBankSession } from './import-session'
 import type { QuestionBankFolder, QuestionBankSession } from './types'
 
 interface QuestionBankContents {
@@ -27,9 +26,7 @@ const formatBytes = (bytes: number): string => {
 
 export class QuestionBankPage {
   private folderPath: QuestionBankFolder[] = []
-  private busy = false
   private generation = 0
-  private readonly developerMode = import.meta.env.DEV
 
   private readonly container: HTMLElement
 
@@ -64,6 +61,13 @@ export class QuestionBankPage {
   destroy(): void {
     this.generation += 1
     this.container.removeEventListener('click', this.handleClick)
+  }
+
+  async goBack(): Promise<boolean> {
+    if (this.folderPath.length === 0) return false
+    this.folderPath.pop()
+    await this.load()
+    return true
   }
 
   private async load(generation = this.generation): Promise<void> {
@@ -126,16 +130,7 @@ export class QuestionBankPage {
     const target = this.container.querySelector<HTMLElement>('[data-qb-actions]')
     if (!target) return
 
-    target.innerHTML = this.developerMode ? `
-      <button class="secondary-button" type="button" data-qb-create-folder>
-        + New folder
-      </button>
-      ${this.folderPath.length ? `
-        <button class="primary-button" type="button" data-qb-import>
-          Import session
-        </button>
-      ` : ''}
-    ` : ''
+    target.innerHTML = ''
   }
 
   private renderContents(contents: QuestionBankContents): void {
@@ -175,12 +170,6 @@ export class QuestionBankPage {
                   </span>
                   <span class="question-bank-row-chevron" aria-hidden="true">›</span>
                 </button>
-                ${this.developerMode ? `
-                  <div class="question-bank-row-menu">
-                    <button type="button" data-qb-rename-folder="${folder.uuid}">Rename</button>
-                    <button type="button" data-qb-delete-folder="${folder.uuid}">Delete</button>
-                  </div>
-                ` : ''}
               </div>
             `).join('')}
           </div>
@@ -206,12 +195,6 @@ export class QuestionBankPage {
                   </span>
                   <span class="question-bank-row-chevron" aria-hidden="true">›</span>
                 </button>
-                ${this.developerMode ? `
-                  <div class="question-bank-row-menu">
-                    <button type="button" data-qb-rename-session="${session.uuid}">Rename</button>
-                    <button type="button" data-qb-delete-session="${session.uuid}">Delete</button>
-                  </div>
-                ` : ''}
               </div>
             `).join('')}
           </div>
@@ -225,7 +208,7 @@ export class QuestionBankPage {
     if (!(target instanceof Element)) return
 
     const button = target.closest<HTMLButtonElement>('button')
-    if (!button || button.disabled || this.busy) return
+    if (!button || button.disabled) return
 
     if (button.hasAttribute('data-qb-refresh')) {
       void this.load()
@@ -254,40 +237,6 @@ export class QuestionBankPage {
     const sessionId = button.dataset.qbOpenSession
     if (sessionId) {
       this.openSession(sessionId)
-      return
-    }
-
-    if (button.hasAttribute('data-qb-create-folder')) {
-      void this.createFolder()
-      return
-    }
-
-    if (button.hasAttribute('data-qb-import')) {
-      void this.importSession()
-      return
-    }
-
-    const renameFolderId = button.dataset.qbRenameFolder
-    if (renameFolderId) {
-      void this.renameFolder(renameFolderId)
-      return
-    }
-
-    const deleteFolderId = button.dataset.qbDeleteFolder
-    if (deleteFolderId) {
-      void this.deleteFolder(deleteFolderId)
-      return
-    }
-
-    const renameSessionId = button.dataset.qbRenameSession
-    if (renameSessionId) {
-      void this.renameSession(renameSessionId)
-      return
-    }
-
-    const deleteSessionId = button.dataset.qbDeleteSession
-    if (deleteSessionId) {
-      void this.deleteSession(deleteSessionId)
     }
   }
 
@@ -335,154 +284,5 @@ export class QuestionBankPage {
     }))
   }
 
-  private async withBusy(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return
-    this.busy = true
-    const actions = this.container.querySelector<HTMLElement>('[data-qb-actions]')
-    if (actions) actions.setAttribute('aria-busy', 'true')
 
-    try {
-      await action()
-      await this.load()
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : 'The action could not be completed.')
-    } finally {
-      this.busy = false
-      if (actions) actions.removeAttribute('aria-busy')
-    }
-  }
-
-  private async askName(title: string, initial = ''): Promise<string | null> {
-    const result = window.prompt(title, initial)
-    const value = result?.trim()
-    return value || null
-  }
-
-  private async createFolder(): Promise<void> {
-    if (!this.developerMode) return
-    const name = await this.askName('New folder')
-    if (!name) return
-
-    await this.withBusy(async () => {
-      const parentUuid = this.folderPath.at(-1)?.uuid ?? null
-      const siblings = await questionBankFolderRepository.getChildren(parentUuid)
-      const now = new Date().toISOString()
-
-      await questionBankFolderRepository.save({
-        uuid: questionBankFolderRepository.createUuid(),
-        parentUuid,
-        name,
-        sortOrder: siblings.length,
-        createdAt: now,
-        updatedAt: now,
-      })
-    })
-  }
-
-  private async renameFolder(uuid: string): Promise<void> {
-    if (!this.developerMode) return
-    const folder = await questionBankFolderRepository.getByUuid(uuid)
-    if (!folder) return
-    const name = await this.askName('Rename folder', folder.name)
-    if (!name) return
-
-    await this.withBusy(async () => {
-      await questionBankFolderRepository.save({
-        ...folder,
-        name,
-        updatedAt: new Date().toISOString(),
-      })
-    })
-  }
-
-  private async deleteFolder(uuid: string): Promise<void> {
-    if (!this.developerMode) return
-    const folder = await questionBankFolderRepository.getByUuid(uuid)
-    if (!folder || !window.confirm(
-      `Permanently delete "${folder.name}", all nested folders and all sessions inside them?`,
-    )) return
-
-    await this.withBusy(async () => {
-      const folders = await questionBankFolderRepository.getAll()
-      const sessions = await questionBankSessionRepository.getAll()
-      const ids = new Set([uuid])
-
-      let changed = true
-      while (changed) {
-        changed = false
-        for (const candidate of folders) {
-          if (candidate.parentUuid && ids.has(candidate.parentUuid) && !ids.has(candidate.uuid)) {
-            ids.add(candidate.uuid)
-            changed = true
-          }
-        }
-      }
-
-      const { questionBankPackageStorage } = await import('./package-storage')
-      for (const session of sessions) {
-        if (ids.has(session.folderUuid)) {
-          await questionBankPackageStorage.deleteSessionPackage(session.relativeFilePath)
-          await questionBankSessionRepository.deleteByUuid(session.uuid)
-        }
-      }
-
-      for (const id of ids) {
-        await questionBankFolderRepository.deleteByUuid(id)
-      }
-    })
-  }
-
-  private async importSession(): Promise<void> {
-    if (!this.developerMode) return
-    const folderUuid = this.folderPath.at(-1)?.uuid
-    if (!folderUuid) return
-
-    const picker = document.createElement('input')
-    picker.type = 'file'
-    picker.accept = '.html,.htm,.json,.zip'
-    picker.hidden = true
-    document.body.append(picker)
-
-    picker.addEventListener('change', async () => {
-      const file = picker.files?.[0]
-      picker.remove()
-      if (!file) return
-
-      const title = await this.askName(
-        'Question session title',
-        file.name.replace(/\.[^.]+$/, ''),
-      )
-      if (!title) return
-
-      await this.withBusy(async () => {
-        await importQuestionBankSession({ file, folderUuid, title })
-      })
-    }, { once: true })
-
-    picker.click()
-  }
-
-  private async renameSession(uuid: string): Promise<void> {
-    if (!this.developerMode) return
-    const session = await questionBankSessionRepository.getByUuid(uuid)
-    if (!session) return
-    const title = await this.askName('Rename session', session.title)
-    if (!title) return
-
-    await this.withBusy(async () => {
-      await questionBankSessionRepository.save({ ...session, title })
-    })
-  }
-
-  private async deleteSession(uuid: string): Promise<void> {
-    if (!this.developerMode) return
-    const session = await questionBankSessionRepository.getByUuid(uuid)
-    if (!session || !window.confirm(`Delete "${session.title}"? This cannot be undone.`)) return
-
-    await this.withBusy(async () => {
-      const { questionBankPackageStorage } = await import('./package-storage')
-      await questionBankPackageStorage.deleteSessionPackage(session.relativeFilePath)
-      await questionBankSessionRepository.deleteByUuid(uuid)
-    })
-  }
 }

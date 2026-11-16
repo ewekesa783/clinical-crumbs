@@ -6,13 +6,21 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/generate-published-taxonomy.mjs && tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:admin": "node scripts/generate-published-taxonomy.mjs && tsc && VITE_ADMIN_MODE=true vite build --outDir dist-admin"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.0",
     "typescript": "~7.0.2",
     "vite": "^8.3.5"
   },
   "dependencies": {
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/browser": "^8.0.5",
+    "@capacitor/core": "^8.6.0",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/share": "^8.0.3",
     "@supabase/supabase-js": "^2.119.0",
     "idb": "^8.0.4",
     "jszip": "^3.10.2",

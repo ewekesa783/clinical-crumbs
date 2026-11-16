@@ -106,6 +106,11 @@ export class QuestionBankReader {
       ?.contentWindow?.postMessage('CC_FLUSH', '*')
   }
 
+  goBack(): void {
+    this.flushProgress()
+    this.onBack()
+  }
+
   destroy(clear = true): void {
     this.openGeneration++
     const page = this.container.querySelector<HTMLElement>('[data-reader-page]')

@@ -7,6 +7,7 @@ import {
   createQuestionBankReconciliationPlan,
 } from './question-bank-reconciliation'
 import { databasePromise } from '../sync/database'
+import { getAllLessonProgress } from '../question-bank/lesson-progress'
 import type {
   QuestionBankFolder,
   QuestionBankPackage,
@@ -67,6 +68,24 @@ export interface StarterLibraryImportResult {
   questionBankSessionCount: number
 }
 
+function compareContentVersions(left: unknown, right: unknown): number {
+  const parse = (value: unknown) =>
+    String(value).split('.').map((part) => Number(part))
+
+  const leftParts = parse(left)
+  const rightParts = parse(right)
+  const length = Math.max(leftParts.length, rightParts.length)
+
+  for (let index = 0; index < length; index += 1) {
+    const leftPart = leftParts[index] ?? 0
+    const rightPart = rightParts[index] ?? 0
+
+    if (leftPart !== rightPart) return leftPart - rightPart
+  }
+
+  return 0
+}
+
 const UUID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
@@ -119,7 +138,7 @@ function validateQuestionBankFolders(
   }
 }
 
-async function prepareQuestionBank(
+export async function prepareQuestionBank(
   archive: JSZip,
 ): Promise<{
   folders: QuestionBankFolder[]
@@ -252,7 +271,7 @@ export async function installStarterLibrary(
   return installStarterLibraryFromArchive(await response.arrayBuffer())
 }
 
-export async function installStarterLibraryFromArchive(
+async function installStarterLibraryFromArchiveUnlocked(
   archiveBytes: ArrayBuffer,
   expectedManifest?: Record<string, unknown>,
 ): Promise<StarterLibraryImportResult> {
@@ -315,6 +334,20 @@ export async function installStarterLibraryFromArchive(
   const db = await databasePromise
   const installed = await db.get('library_meta', 'starterContentVersion')
 
+  if (
+    installed?.value &&
+    compareContentVersions(manifest.contentVersion, installed.value) < 0
+  ) {
+    return {
+      imported: false,
+      contentVersion: String(installed.value),
+      taxonomyCount: 0,
+      resourceCount: 0,
+      questionBankFolderCount: 0,
+      questionBankSessionCount: 0,
+    }
+  }
+
   const [
     installedFolders,
     installedSessions,
@@ -331,6 +364,7 @@ export async function installStarterLibraryFromArchive(
       parentUuid: folder.parentUuid || null,
     })),
     installedSessions,
+    installedPackages,
     questionBank.folders,
     questionBank.sessions,
     questionBank.packages,
@@ -476,6 +510,9 @@ export async function installStarterLibraryFromArchive(
     }),
   )
 
+  // Flush queued Question Bank progress writes before reconciling session IDs.
+  await getAllLessonProgress()
+
   const transaction = db.transaction(
     [
       'taxonomy_nodes',
@@ -485,6 +522,7 @@ export async function installStarterLibraryFromArchive(
       'question_bank_folders',
       'question_bank_sessions',
       'question_bank_packages',
+      'question_bank_progress',
       'library_meta',
     ],
     'readwrite',
@@ -497,6 +535,7 @@ export async function installStarterLibraryFromArchive(
   const folderStore = transaction.objectStore('question_bank_folders')
   const sessionStore = transaction.objectStore('question_bank_sessions')
   const packageStore = transaction.objectStore('question_bank_packages')
+  const progressStore = transaction.objectStore('question_bank_progress')
   const metaStore = transaction.objectStore('library_meta')
 
   type BookmarkRecord = {
@@ -514,12 +553,17 @@ export async function installStarterLibraryFromArchive(
     progress?: unknown
   }
 
-  const [installedResources, existingBookmarks, existingHistory] =
-    await Promise.all([
-      resourceStore.getAll(),
-      bookmarkStore.getAll() as Promise<BookmarkRecord[]>,
-      historyStore.getAll() as Promise<HistoryRecord[]>,
-    ])
+  const [
+    installedResources,
+    existingBookmarks,
+    existingHistory,
+    existingQuestionBankProgress,
+  ] = await Promise.all([
+    resourceStore.getAll(),
+    bookmarkStore.getAll() as Promise<BookmarkRecord[]>,
+    historyStore.getAll() as Promise<HistoryRecord[]>,
+    progressStore.getAll(),
+  ])
 
   const replacementPlan = createStarterResourceReplacementPlan(
     installedResources,
@@ -528,6 +572,118 @@ export async function installStarterLibraryFromArchive(
     existingHistory,
   )
   const retiredUuids = new Set(replacementPlan.retiredUuids)
+
+  const progressBySessionUuid = new Map(
+    existingQuestionBankProgress.map((record) => [
+      record.sessionUuid,
+      record,
+    ]),
+  )
+
+  const progressWrites = questionBankPlan.sessionUuidReplacements.flatMap(
+    ({ from, to }) => {
+      const previous = progressBySessionUuid.get(from)
+      if (!previous || from === to) return []
+
+      const incoming = progressBySessionUuid.get(to)
+      const previousHtml = previous.htmlState
+      const incomingHtml = incoming?.htmlState
+
+      const previousOpenedAt = previous.lastOpenedAt
+      const incomingOpenedAt = incoming?.lastOpenedAt
+      const previousIsNewer =
+        !incomingOpenedAt ||
+        Boolean(
+          previousOpenedAt &&
+          Date.parse(previousOpenedAt) > Date.parse(incomingOpenedAt),
+        )
+
+      const latestOpenedAt =
+        previousIsNewer
+          ? previousOpenedAt
+          : incomingOpenedAt ?? previousOpenedAt
+
+      const latestProgress = previousIsNewer ? previous : incoming ?? previous
+
+      const merged = {
+        sessionUuid: to,
+        pageIndex: latestProgress.pageIndex,
+        offsets: {
+          ...previous.offsets,
+          ...(incoming?.offsets ?? {}),
+        },
+        answers: {
+          ...previous.answers,
+          ...(incoming?.answers ?? {}),
+        },
+        flipped: {
+          ...previous.flipped,
+          ...(incoming?.flipped ?? {}),
+        },
+        htmlState: latestProgress.htmlState ?? previousHtml ?? incomingHtml,
+        lastOpenedAt: latestOpenedAt,
+      }
+
+      return [
+        progressStore.put(merged),
+        progressStore.delete(from),
+      ]
+    },
+  )
+
+  // Preserve local Question Bank content when an incoming folder replaces
+  // its identity. Incoming records are written afterwards and take precedence.
+  const folderUuidMap = new Map(
+    questionBankPlan.folderUuidReplacements.map(({ from, to }) => [
+      from,
+      to,
+    ]),
+  )
+  const incomingFolderUuids = new Set(
+    questionBank.folders.map((folder) => folder.uuid),
+  )
+  const incomingSessionUuids = new Set(
+    questionBank.sessions.map((session) => session.uuid),
+  )
+  const retiredFolderUuids = new Set(
+    questionBankPlan.folderUuidsToDelete,
+  )
+  const retiredSessionUuids = new Set(
+    questionBankPlan.sessionUuidsToDelete,
+  )
+
+  const preservedFolderWrites = installedFolders.flatMap((folder) => {
+    if (
+      retiredFolderUuids.has(folder.uuid) ||
+      incomingFolderUuids.has(folder.uuid)
+    ) {
+      return []
+    }
+
+    const parentUuid = folder.parentUuid
+      ? folderUuidMap.get(folder.parentUuid) ?? folder.parentUuid
+      : ''
+
+    if (parentUuid === (folder.parentUuid || '')) return []
+
+    return [folderStore.put({ ...folder, parentUuid })]
+  })
+
+  const preservedSessionWrites = installedSessions.flatMap((session) => {
+    if (
+      retiredSessionUuids.has(session.uuid) ||
+      incomingSessionUuids.has(session.uuid)
+    ) {
+      return []
+    }
+
+    const folderUuid =
+      folderUuidMap.get(session.folderUuid) ?? session.folderUuid
+
+    if (folderUuid === session.folderUuid) return []
+
+    return [sessionStore.put({ ...session, folderUuid })]
+  })
 
   await Promise.all([
     ...curriculum.taxonomyNodes.map((node) => taxonomyStore.put(node)),
@@ -545,6 +701,8 @@ export async function installStarterLibraryFromArchive(
     ...replacementPlan.historyToWrite.map((entry) =>
       historyStore.put(entry),
     ),
+    ...preservedFolderWrites,
+    ...preservedSessionWrites,
     ...questionBankPlan.foldersToWrite.map((folder) =>
       folderStore.put({
         ...folder,
@@ -563,6 +721,7 @@ export async function installStarterLibraryFromArchive(
     ...questionBankPlan.packageUuidsToDelete.map((uuid) =>
       packageStore.delete(uuid),
     ),
+    ...progressWrites,
     ...questionBankPlan.folderUuidsToDelete.map((uuid) =>
       folderStore.delete(uuid),
     ),
@@ -587,3 +746,22 @@ export async function installStarterLibraryFromArchive(
     questionBankSessionCount: questionBank.sessions.length,
   }
 }
+
+let installationQueue: Promise<void> = Promise.resolve()
+
+export function installStarterLibraryFromArchive(
+  archiveBytes: ArrayBuffer,
+  expectedManifest?: Record<string, unknown>,
+): Promise<StarterLibraryImportResult> {
+  const installation = installationQueue.then(() =>
+    installStarterLibraryFromArchiveUnlocked(archiveBytes, expectedManifest),
+  )
+
+  installationQueue = installation.then(
+    () => undefined,
+    () => undefined,
+  )
+
+  return installation
+}
+

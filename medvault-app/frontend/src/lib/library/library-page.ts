@@ -1,4 +1,9 @@
 import { databasePromise } from '../sync/database'
+import { localSync } from '../sync/local-sync'
+import { deviceIdentityRepository } from '../sync/device-identity'
+import { isAdminBuild } from '../admin/admin-mode'
+import { requestSaveFile } from './file-download'
+import { importCurriculumPack } from './curriculum-pack-importer'
 import {
   getReadingProgress,
   recordResourceOpened,
@@ -6,6 +11,7 @@ import {
 } from './reading-history'
 import { addBookmark, isBookmarked, removeBookmark } from './bookmarks'
 import { getReadingPreferences, type ReadingPreferences } from './reading-preferences'
+import JSZip from 'jszip'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
@@ -15,6 +21,9 @@ interface LibraryNode {
   nodeType: 'subject' | 'system' | 'topic'
   title: string
   sortOrder: number
+  path?: string
+  depth?: number
+  isUserCreated?: boolean
 }
 
 interface LibraryResource {
@@ -24,6 +33,9 @@ interface LibraryResource {
   originalFileName: string
   format: 'pdf' | 'htmlLesson'
   content: Blob | string
+  fileSizeBytes?: number
+  importedAt?: string
+  archivePath?: string
 }
 
 type LibrarySelection =
@@ -38,6 +50,13 @@ let selection: LibrarySelection = { level: 'subjects' }
 let activeLibraryLessonFrame: HTMLIFrameElement | null = null
 let activePdfProgressFlush: (() => void) | null = null
 const pendingLibraryLessonFrames = new Map<MessageEventSource, string>()
+
+export function updateActiveLessonReadingPreferences(preferences: ReadingPreferences): void {
+  activeLibraryLessonFrame?.contentWindow?.postMessage({
+    type: 'clinical-crumbs-reading-preferences',
+    preferences,
+  }, '*')
+}
 
 window.addEventListener('clinical-crumbs-flush-reading-progress', () => {
   activePdfProgressFlush?.()
@@ -89,6 +108,60 @@ async function renderPdfDocument(
 
   const pagesContainer = container.querySelector<HTMLElement>('.library-pdf-pages')!
   const pageCount = container.querySelector<HTMLElement>('.library-pdf-page-count')!
+  const layoutStorageKey = `clinical-crumbs:pdf-layout:${resourceUuid}`
+  const pdfMenu = container.closest('.library-viewer')?.querySelector<HTMLDetailsElement>('.library-pdf-menu')
+  const layoutButtons = pdfMenu?.querySelectorAll<HTMLButtonElement>('[data-pdf-layout]') ?? []
+
+  let readingLayout: 'page' | 'continuous' = 'continuous'
+  try {
+    readingLayout = localStorage.getItem(layoutStorageKey) === 'page'
+      ? 'page'
+      : 'continuous'
+  } catch {
+    // Use continuous scrolling when browser storage is unavailable.
+  }
+
+  const applyReadingLayout = (layout: 'page' | 'continuous') => {
+    readingLayout = layout
+    pagesContainer.classList.toggle('is-page-by-page', layout === 'page')
+
+    try {
+      localStorage.setItem(layoutStorageKey, layout)
+    } catch {
+      // The selected layout still applies for this session.
+    }
+
+    layoutButtons.forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.pdfLayout === layout))
+    })
+
+    if (pdfMenu) pdfMenu.open = false
+  }
+
+  layoutButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const layout = button.dataset.pdfLayout
+      if (layout === 'page' || layout === 'continuous') {
+        applyReadingLayout(layout)
+      }
+    })
+  })
+
+  applyReadingLayout(readingLayout)
+
+  if (pdfMenu) {
+    const viewer = container.closest('.library-viewer')
+    viewer?.addEventListener('click', event => {
+      if (!pdfMenu.contains(event.target as Node)) {
+        pdfMenu.open = false
+      }
+    })
+    viewer?.addEventListener('keydown', event => {
+      if ((event as KeyboardEvent).key === 'Escape' && pdfMenu.open) {
+        pdfMenu.open = false
+      }
+    })
+  }
 
   try {
     const pdf = await pdfjsLib.getDocument({
@@ -528,11 +601,63 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
 <script>
 (() => {
   const initialPreferences = ${JSON.stringify(preferences)}
+  const originalFontSizes = new WeakMap()
+
+  const scaleFontSize = (value, scale) => value.replace(
+    /(-?(?:\\d+\\.?\\d*|\\.\\d+))(px|rem|em|vw|vh|vmin|vmax|pt|pc|in|cm|mm|q)\\b/gi,
+    (_match, amount, unit) => {
+      const scaled = Number(amount) * scale
+      return Number(scaled.toFixed(4)).toString() + unit
+    }
+  )
+
+  const applyFontScaleToStyle = (style, scale) => {
+    const current = style.getPropertyValue('font-size')
+    if (!current) return
+
+    let original = originalFontSizes.get(style)
+    if (!original) {
+      original = {
+        value: current,
+        priority: style.getPropertyPriority('font-size'),
+      }
+      originalFontSizes.set(style, original)
+    }
+
+    style.setProperty(
+      'font-size',
+      scaleFontSize(original.value, scale),
+      original.priority
+    )
+  }
+
+  const applyFontScaleToRules = (rules, scale) => {
+    for (const rule of Array.from(rules)) {
+      if (rule.style) applyFontScaleToStyle(rule.style, scale)
+      if (rule.cssRules) applyFontScaleToRules(rule.cssRules, scale)
+    }
+  }
 
   const applyPreferences = (preferences) => {
-    const sizes = { small: '13px', medium: '14px', large: '16px' }
+    const requestedScale = Number(preferences.fontScale)
+    const boundedScale = Number.isFinite(requestedScale)
+      ? Math.min(140, Math.max(80, requestedScale))
+      : 100
+    const scale = Math.round(boundedScale / 5) / 20
+
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        if (sheet.cssRules) applyFontScaleToRules(sheet.cssRules, scale)
+      } catch {
+        // Ignore stylesheets that the browser does not allow us to inspect.
+      }
+    }
+
+    for (const element of Array.from(document.querySelectorAll('[style]'))) {
+      applyFontScaleToStyle(element.style, scale)
+    }
+
     const spacings = { compact: '1.5', comfortable: '1.7', relaxed: '1.9' }
-    const size = sizes[preferences.textSize] || sizes.medium
     const spacing = spacings[preferences.lineSpacing] || spacings.comfortable
     let style = document.getElementById('clinical-crumbs-reading-preferences')
 
@@ -545,7 +670,6 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
     style.textContent =
       '.card p, .card ul, .card ol, .callout, .step p, .pts, ' +
       '.choice, .hero p, .subtitle, .table, .flowbox {' +
-      'font-size: ' + size + ' !important;' +
       'line-height: ' + spacing + ' !important;}'
   }
 
@@ -622,8 +746,279 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
   )
 }
 
+
+async function importLibraryResourceFile(
+  file: File,
+  parentUuid: string,
+  container: HTMLElement,
+): Promise<void> {
+  if (!isAdminBuild) {
+    throw new Error('Resource importing is available only in administrator builds.')
+  }
+
+  const db = await databasePromise
+  const parent = await db.get('taxonomy_nodes', parentUuid)
+
+  if (!parent || !['topic', 'system'].includes(parent.nodeType)) {
+    throw new Error('The selected library destination is invalid or no longer exists.')
+  }
+
+  const extension = file.name.split('.').pop()?.toLowerCase() ?? ''
+  const originalBytes = await file.arrayBuffer()
+  const bytes = new Uint8Array(originalBytes)
+
+  if (!bytes.length) throw new Error('The selected file is empty.')
+
+  let format: LibraryResource['format']
+  let content: Blob | string
+
+  if (extension === 'pdf') {
+    if (
+      bytes.length < 5 ||
+      bytes[0] !== 0x25 ||
+      bytes[1] !== 0x50 ||
+      bytes[2] !== 0x44 ||
+      bytes[3] !== 0x46 ||
+      bytes[4] !== 0x2d
+    ) {
+      throw new Error('The selected file is not a valid PDF.')
+    }
+
+    format = 'pdf'
+    content = new Blob([originalBytes], { type: 'application/pdf' })
+  } else if (extension === 'html' || extension === 'htm') {
+    const html = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+
+    if (!/<html[\s>]/i.test(html) || !/<\/html\s*>/i.test(html)) {
+      throw new Error('The HTML file must contain a complete HTML document.')
+    }
+
+    format = 'htmlLesson'
+    content = html
+  } else if (extension === 'zip') {
+    const archive = await JSZip.loadAsync(originalBytes, { checkCRC32: true })
+    const names = Object.keys(archive.files)
+
+    for (const name of names) {
+      if (
+        name.startsWith('/') ||
+        name.includes('\\') ||
+        /^[A-Za-z]:/.test(name) ||
+        name.split('/').some(part => part === '.' || part === '..')
+      ) {
+        throw new Error('The ZIP contains an invalid file path.')
+      }
+    }
+
+    const htmlPath = archive.file('index.html')
+      ? 'index.html'
+      : archive.file('preview/index.html')
+        ? 'preview/index.html'
+        : null
+
+    if (!htmlPath) {
+      throw new Error(
+        'The HTML lesson ZIP must contain index.html or preview/index.html.',
+      )
+    }
+
+    let html = await archive.file(htmlPath)!.async('string')
+
+    if (!/<html[\s>]/i.test(html) || !/<\/html\s*>/i.test(html)) {
+      throw new Error('The ZIP HTML entry must contain a complete HTML document.')
+    }
+
+    const basePath = htmlPath.includes('/')
+      ? htmlPath.substring(0, htmlPath.lastIndexOf('/') + 1)
+      : ''
+
+    const resolveAsset = async (
+      reference: string,
+      assetBasePath = basePath,
+    ): Promise<string> => {
+      const trimmed = reference.trim()
+      if (
+        !trimmed ||
+        trimmed.startsWith('#') ||
+        /^(data:|blob:|https?:|mailto:|tel:|javascript:)/i.test(trimmed)
+      ) {
+        return reference
+      }
+
+      const resolved = new URL(
+        trimmed,
+        `https://clinical-crumbs.invalid/${assetBasePath}`,
+      )
+
+      if (resolved.origin !== 'https://clinical-crumbs.invalid') {
+        return reference
+      }
+
+      const assetPath = decodeURIComponent(resolved.pathname).replace(/^\/+/, '')
+      const asset = archive.file(assetPath)
+
+      if (!asset) {
+        throw new Error(`The HTML lesson references a missing asset: ${assetPath}`)
+      }
+
+      const mimeTypes: Record<string, string> = {
+        css: 'text/css',
+        js: 'text/javascript',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+        gif: 'image/gif',
+        svg: 'image/svg+xml',
+        woff: 'font/woff',
+        woff2: 'font/woff2',
+        ttf: 'font/ttf',
+        mp3: 'audio/mpeg',
+        mp4: 'video/mp4',
+      }
+      const assetExtension = assetPath.split('.').pop()?.toLowerCase() ?? ''
+      const mime = mimeTypes[assetExtension] ?? 'application/octet-stream'
+      return `data:${mime};base64,${await asset.async('base64')}`
+    }
+
+    const document = new DOMParser().parseFromString(html, 'text/html')
+
+    for (const element of Array.from(
+      document.querySelectorAll('img[src], source[src], video[poster], audio[src], script[src]'),
+    )) {
+      for (const attribute of ['src', 'poster']) {
+        const value = element.getAttribute(attribute)
+        if (value) element.setAttribute(attribute, await resolveAsset(value))
+      }
+    }
+
+    for (const link of Array.from(
+      document.querySelectorAll('link[rel~="stylesheet"][href]'),
+    )) {
+      const href = link.getAttribute('href')
+      if (!href) continue
+
+      const resolved = await resolveAsset(href)
+      if (resolved.startsWith('data:')) {
+        const response = await fetch(resolved)
+        let css = await response.text()
+
+        const stylesheetPath = decodeURIComponent(
+          new URL(
+            href,
+            `https://clinical-crumbs.invalid/${basePath}`,
+          ).pathname,
+        ).replace(/^\/+/, '')
+
+        const stylesheetDirectory = stylesheetPath.includes('/')
+          ? stylesheetPath.substring(0, stylesheetPath.lastIndexOf('/') + 1)
+          : ''
+
+        const cssUrlPattern = /url\(\s*(['"]?)(.*?)\1\s*\)/gi
+        const cssReferences: Array<{ match: string; reference: string }> = []
+        let cssMatch: RegExpExecArray | null
+
+        while ((cssMatch = cssUrlPattern.exec(css)) !== null) {
+          cssReferences.push({
+            match: cssMatch[0],
+            reference: cssMatch[2],
+          })
+        }
+
+        for (const cssReference of cssReferences) {
+          const embedded = await resolveAsset(
+            cssReference.reference,
+            stylesheetDirectory,
+          )
+          css = css.replace(
+            cssReference.match,
+            `url("${embedded.replace(/"/g, '\\"')}")`,
+          )
+        }
+
+        const style = document.createElement('style')
+        style.textContent = css
+        link.replaceWith(style)
+      } else {
+        link.setAttribute('href', resolved)
+      }
+    }
+
+    html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML
+    format = 'htmlLesson'
+    content = html
+  } else {
+    throw new Error('Choose a PDF, HTML, HTM or HTML lesson ZIP file.')
+  }
+
+  const contentHash = Array.from(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', originalBytes)),
+  ).map(value => value.toString(16).padStart(2, '0')).join('')
+
+  const existing = await db.getAll('learning_resources') as LibraryResource[]
+
+  for (const resource of existing) {
+    if (resource.fileSizeBytes !== file.size) continue
+
+    let existingHash = (
+      resource as LibraryResource & { contentHash?: string }
+    ).contentHash
+
+    if (!existingHash) {
+      const existingBytes =
+        resource.content instanceof Blob
+          ? await resource.content.arrayBuffer()
+          : new TextEncoder().encode(resource.content)
+
+      existingHash = Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', existingBytes)),
+      ).map(value => value.toString(16).padStart(2, '0')).join('')
+    }
+
+    if (existingHash === contentHash) {
+      throw new Error(`This file has already been imported as "${resource.title}".`)
+    }
+  }
+
+  const titleInput = window.prompt(
+    'Enter a title for this learning resource:',
+    file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(),
+  )
+
+  if (titleInput === null) return
+
+  const title = titleInput.trim()
+  if (!title) throw new Error('Please enter a resource title.')
+
+  const duplicateTitle = existing.some(
+    resource =>
+      resource.topicUuid === parentUuid &&
+      resource.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase(),
+  )
+
+  if (duplicateTitle) {
+    throw new Error('A resource with that title already exists at this level.')
+  }
+
+  const resource: LibraryResource & { importedAt: string; fileSizeBytes: number; contentHash: string } = {
+    uuid: crypto.randomUUID(),
+    topicUuid: parentUuid,
+    title,
+    originalFileName: file.name,
+    fileSizeBytes: file.size,
+    importedAt: new Date().toISOString(),
+    format,
+    content,
+    contentHash,
+  }
+
+  await db.put('learning_resources', resource)
+  await renderLibraryPage(container)
+}
+
 export async function renderLibraryPage(container: HTMLElement): Promise<void> {
   const currentSelection = selection
+  container.dataset.libraryLevel = currentSelection.level
 
   container.innerHTML = `
     <section class="welcome-section">
@@ -641,6 +1036,56 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
     ])
 
     const heading = pageHeading(currentSelection)
+    const adminNodeType =
+      currentSelection.level === 'subjects' ? 'subject'
+        : currentSelection.level === 'systems' ? 'system'
+          : currentSelection.level === 'topics' ? 'topic'
+            : null
+
+    const adminActions = isAdminBuild
+      ? `<div class="library-admin-toolbar" aria-label="Library administration">
+          ${adminNodeType
+            ? `<button type="button" class="library-admin-tool" data-admin-create-node="${adminNodeType}" aria-label="Create ${adminNodeType}" title="Create ${adminNodeType}">
+                <span aria-hidden="true">＋</span><span>Create ${adminNodeType}</span>
+              </button>`
+            : ''}
+          ${currentSelection.level === 'resources' ||
+            currentSelection.level === 'system-resources' ||
+            currentSelection.level === 'topics'
+            ? `<div class="library-admin-import-actions">
+                <label class="library-admin-tool library-admin-import" for="library-pdf-import" title="Import PDF">
+                  <span aria-hidden="true">＋</span><span>Import PDF</span>
+                </label>
+                <input
+                  id="library-pdf-import"
+                  data-admin-resource-file="pdf"
+                  class="library-admin-file-input"
+                  type="file"
+                  accept=".pdf,application/pdf"
+                >
+                <label class="library-admin-tool library-admin-import" for="library-lesson-import" title="Import HTML lesson">
+                  <span aria-hidden="true">＋</span><span>Import lesson</span>
+                </label>
+                <input
+                  id="library-lesson-import"
+                  data-admin-resource-file="lesson"
+                  class="library-admin-file-input"
+                  type="file"
+                  accept=".html,.htm,.zip,text/html,application/zip"
+                >
+              </div>`
+            : ''}
+          ${currentSelection.level === 'subjects'
+            ? `<span class="library-admin-toolbar-spacer"></span>
+              <div class="question-bank-row-menu library-admin-toolbar-actions">
+                <button type="button" data-admin-import-curriculum-trigger>Import Curriculum Pack</button>
+                <button type="button" data-admin-export-full-backup>Export Library</button>
+              </div>
+              <input data-admin-import-curriculum class="library-admin-file-input" type="file" accept=".zip,application/zip" aria-label="Select curriculum pack ZIP">`
+            : ''}
+        </div>`
+      : ''
+
     let content = ''
 
     if (
@@ -657,14 +1102,22 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
 
       content = parentResources.length
         ? `<div class="library-resource-list">${parentResources.map(resource => `
-            <button class="library-resource-item" type="button" data-library-resource="${resource.uuid}">
-              <span class="library-resource-icon">${resource.format === 'pdf' ? 'PDF' : 'HTML'}</span>
-              <span class="library-resource-details">
-                <strong>${escapeHtml(resource.title)}</strong>
-                <small>${resource.format === 'pdf' ? 'PDF document' : 'Interactive lesson'}</small>
-              </span>
-              <span class="library-resource-arrow">›</span>
-            </button>
+            <div class="library-resource-entry">
+              <button class="library-resource-item" type="button" data-library-resource="${resource.uuid}">
+                <span class="library-resource-icon">${resource.format === 'pdf' ? 'PDF' : 'HTML'}</span>
+                <span class="library-resource-details">
+                  <strong>${escapeHtml(resource.title)}</strong>
+                  <small>${resource.format === 'pdf' ? 'PDF document' : 'Interactive lesson'}</small>
+                </span>
+                <span class="library-resource-arrow">›</span>
+              </button>
+              ${isAdminBuild && !resource.archivePath
+                ? `<div class="question-bank-row-menu library-admin-entry-actions">
+                    <button type="button" data-admin-edit-resource="${resource.uuid}" aria-label="Rename ${escapeHtml(resource.title)}">Rename</button>
+                    <button type="button" data-admin-delete-resource="${resource.uuid}" aria-label="Delete ${escapeHtml(resource.title)}">Delete</button>
+                  </div>`
+                : ''}
+            </div>
           `).join('')}</div>`
         : `<div class="dashboard-card library-empty"><h2>No resources in this ${currentSelection.level === 'resources' ? 'topic' : 'system'} yet.</h2></div>`
     } else {
@@ -697,25 +1150,41 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
         ? `<section class="library-system-resources">
             <h2>Lessons in this system</h2>
             <div class="library-resource-list">${directSystemResources.map(resource => `
-              <button class="library-resource-item" type="button" data-library-resource="${resource.uuid}">
-                <span class="library-resource-icon">${resource.format === 'pdf' ? 'PDF' : 'HTML'}</span>
-                <span class="library-resource-details">
-                  <strong>${escapeHtml(resource.title)}</strong>
-                  <small>${resource.format === 'pdf' ? 'PDF document' : 'Interactive lesson'}</small>
-                </span>
-                <span class="library-resource-arrow">›</span>
-              </button>
+              <div class="library-resource-entry">
+                <button class="library-resource-item" type="button" data-library-resource="${resource.uuid}">
+                  <span class="library-resource-icon">${resource.format === 'pdf' ? 'PDF' : 'HTML'}</span>
+                  <span class="library-resource-details">
+                    <strong>${escapeHtml(resource.title)}</strong>
+                    <small>${resource.format === 'pdf' ? 'PDF document' : 'Interactive lesson'}</small>
+                  </span>
+                  <span class="library-resource-arrow">›</span>
+                </button>
+                ${isAdminBuild && !resource.archivePath
+                  ? `<div class="question-bank-row-menu library-admin-entry-actions">
+                    <button type="button" data-admin-edit-resource="${resource.uuid}" aria-label="Rename ${escapeHtml(resource.title)}">Rename</button>
+                    <button type="button" data-admin-delete-resource="${resource.uuid}" aria-label="Delete ${escapeHtml(resource.title)}">Delete</button>
+                  </div>`
+                  : ''}
+              </div>
             `).join('')}</div>
           </section>`
         : ''
 
       const nodeSection = visibleNodes.length
         ? `<div class="library-browse-grid">${visibleNodes.map(node => `
-            <button class="library-browse-item" type="button" data-library-node="${node.uuid}">
-              <span class="library-browse-symbol">${currentSelection.level === 'subjects' ? '▤' : currentSelection.level === 'systems' ? '◫' : '▱'}</span>
-              <span class="library-browse-title">${escapeHtml(node.title)}</span>
-              <span class="library-browse-arrow">›</span>
-            </button>
+            <div class="library-browse-entry${isAdminBuild && node.isUserCreated === true ? ' library-browse-entry-admin' : ''}">
+              <button class="library-browse-item" type="button" data-library-node="${node.uuid}">
+                <span class="library-browse-symbol">${currentSelection.level === 'subjects' ? '▤' : currentSelection.level === 'systems' ? '◫' : '▱'}</span>
+                <span class="library-browse-title">${escapeHtml(node.title)}</span>
+                <span class="library-browse-arrow">›</span>
+              </button>
+              ${isAdminBuild && node.isUserCreated === true
+                ? `<div class="question-bank-row-menu library-admin-entry-actions">
+                    <button type="button" data-admin-edit-node="${node.uuid}" aria-label="Rename ${escapeHtml(node.title)}">Rename</button>
+                    <button type="button" data-admin-delete-node="${node.uuid}" aria-label="Delete ${escapeHtml(node.title)}">Delete</button>
+                  </div>`
+                : ''}
+            </div>
           `).join('')}</div>`
         : currentSelection.level === 'topics' && directSystemResources.length
           ? ''
@@ -731,8 +1200,158 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
         <p class="welcome-subtitle">${escapeHtml(heading.subtitle)}</p>
       </section>
       <nav class="library-breadcrumbs" aria-label="Library location">${breadcrumb(selection)}</nav>
+      ${adminActions}
       ${content}
     `
+
+    if (isAdminBuild) {
+      const importInputs = container.querySelectorAll<HTMLInputElement>(
+        '[data-admin-resource-file]',
+      )
+
+      importInputs.forEach(importInput => {
+        importInput.addEventListener('change', async () => {
+          const file = importInput.files?.[0]
+          if (!file) return
+
+          const importKind = importInput.dataset.adminResourceFile
+          const extension = file.name.split('.').pop()?.toLowerCase()
+          const validFile = importKind === 'pdf'
+            ? extension === 'pdf'
+            : ['html', 'htm', 'zip'].includes(extension ?? '')
+
+          try {
+            if (!validFile) {
+              throw new Error(
+                importKind === 'pdf'
+                  ? 'Please select a PDF document.'
+                  : 'Please select an HTML lesson or ZIP lesson package.',
+              )
+            }
+
+            const parentUuid =
+              currentSelection.level === 'resources'
+                ? currentSelection.topic.uuid
+                : currentSelection.level === 'system-resources' ||
+                    currentSelection.level === 'topics'
+                  ? currentSelection.system.uuid
+                  : null
+
+            if (!parentUuid) {
+              throw new Error('Open a topic or system before importing a resource.')
+            }
+
+            await importLibraryResourceFile(file, parentUuid, container)
+            window.alert('Resource imported successfully.')
+          } catch (error) {
+            window.alert(
+              error instanceof Error
+                ? error.message
+                : 'Unable to import the selected resource.',
+            )
+          } finally {
+            importInput.value = ''
+          }
+        })
+      })
+
+      const curriculumImportInput = container.querySelector<HTMLInputElement>(
+        '[data-admin-import-curriculum]',
+      )
+      const curriculumImportTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-admin-import-curriculum-trigger]',
+      )
+
+      curriculumImportTrigger?.addEventListener('click', () => {
+        curriculumImportInput?.click()
+      })
+
+      curriculumImportInput?.addEventListener('change', async () => {
+        const file = curriculumImportInput.files?.[0]
+        if (!file) return
+
+        if (curriculumImportTrigger) {
+          curriculumImportTrigger.disabled = true
+          curriculumImportTrigger.textContent = '…'
+        }
+
+        try {
+          const result = await importCurriculumPack(file)
+          window.alert(
+            `Curriculum pack imported successfully.\n\n` +
+            `Taxonomy added: ${result.taxonomyAdded}\n` +
+            `Taxonomy updated: ${result.taxonomyUpdated}\n` +
+            `Taxonomy unchanged: ${result.taxonomyUnchanged}\n` +
+            `Resources added: ${result.resourcesAdded}\n` +
+            `Resources updated: ${result.resourcesUpdated}\n` +
+            `Resources unchanged: ${result.resourcesUnchanged}`,
+          )
+          await renderLibraryPage(container)
+        } catch (error) {
+          window.alert(
+            error instanceof Error ? error.message : 'Unable to import the curriculum pack.',
+          )
+        } finally {
+          curriculumImportInput.value = ''
+          if (curriculumImportTrigger) {
+            curriculumImportTrigger.disabled = false
+            curriculumImportTrigger.textContent = 'Import Curriculum Pack'
+          }
+        }
+      })
+
+      const fullBackupButton = container.querySelector<HTMLButtonElement>(
+        '[data-admin-export-full-backup]',
+      )
+
+      fullBackupButton?.addEventListener('click', async () => {
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+        const fileName = `clinical-crumbs-full-library-backup-${timestamp}.zip`
+
+        // Invoke the Save As picker immediately from the button interaction.
+        let saveDestinationPromise
+        try {
+          saveDestinationPromise = requestSaveFile(fileName)
+        } catch (error) {
+          window.alert(
+            error instanceof Error ? error.message : 'Unable to choose a backup destination.',
+          )
+          return
+        }
+
+        fullBackupButton.disabled = true
+        fullBackupButton.textContent = 'Preparing…'
+
+        try {
+          const saveDestination = await saveDestinationPromise
+          const { exportFullLibraryBackup } =
+            await import('./full-backup-exporter')
+          const result = await exportFullLibraryBackup(fileName, saveDestination)
+
+          window.alert(
+            `Full-library backup saved successfully.\n\n` +
+            `Taxonomy nodes: ${result.taxonomyCount}\n` +
+            `Resources: ${result.resourceCount}\n` +
+            `Question Bank folders: ${result.questionBankFolderCount}\n` +
+            `Question Bank papers: ${result.questionBankPaperCount}\n` +
+            `Files: ${result.fileCount}`,
+          )
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            return
+          }
+
+          window.alert(
+            error instanceof Error
+              ? error.message
+              : 'Unable to export the full-library backup.',
+          )
+        } finally {
+          fullBackupButton.disabled = false
+          fullBackupButton.textContent = 'Export Library'
+        }
+      })
+    }
   } catch (error) {
     container.innerHTML = `
       <section class="welcome-section">
@@ -775,6 +1394,7 @@ export async function openLibraryResource(
 
   await recordResourceOpened(resource)
 
+  container.dataset.libraryLevel = 'viewer'
   const viewer = document.createElement('section')
   viewer.className = 'library-viewer'
   const bookmarked = await isBookmarked(resource.uuid)
@@ -793,14 +1413,41 @@ export async function openLibraryResource(
           <button type="button" data-lesson-zoom-in aria-label="Zoom in">+</button>
           <button type="button" data-lesson-zoom-reset>Reset</button>
         </div>
-      ` : ''}
-      <button type="button" class="library-bookmark-button" data-library-bookmark aria-pressed="${bookmarked}">
-        <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6 3.75h12v17l-6-4-6 4v-17z"
-            ${bookmarked ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"'}/>
-        </svg>
-        <span>${bookmarked ? 'Bookmarked' : 'Bookmark'}</span>
-      </button>
+        <div class="library-reader-action-group" aria-label="Lesson actions">
+          <button type="button" class="library-bookmark-button" data-library-bookmark aria-pressed="${bookmarked}" aria-label="${bookmarked ? 'Remove bookmark' : 'Bookmark lesson'}" title="${bookmarked ? 'Remove bookmark' : 'Bookmark lesson'}">
+            <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 3.75h12v17l-6-4-6 4v-17z"
+                ${bookmarked ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"'}/>
+            </svg>
+          </button>
+          <button type="button" class="library-share-button" data-library-share aria-label="Share lesson" title="Share lesson (coming later)" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      ` : `
+        <details class="library-pdf-menu">
+          <summary aria-label="PDF options" title="PDF options">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+          </summary>
+          <div class="library-pdf-menu-content">
+            <button type="button" class="library-pdf-menu-item" data-library-bookmark aria-pressed="${bookmarked}">
+              <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 3.75h12v17l-6-4-6 4v-17z"
+                  ${bookmarked ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"'}/>
+              </svg>
+              <span>${bookmarked ? 'Remove bookmark' : 'Bookmark PDF'}</span>
+            </button>
+            <button type="button" class="library-pdf-menu-item" data-library-share disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Share PDF (coming later)</span>
+            </button>
+            <div class="library-pdf-menu-divider"></div>
+            <span class="library-pdf-menu-label">Reading layout</span>
+            <button type="button" class="library-pdf-menu-item" data-pdf-layout="page">Page by page</button>
+            <button type="button" class="library-pdf-menu-item" data-pdf-layout="continuous">Continuous scrolling</button>
+          </div>
+        </details>
+      `}
     </div>
     <div class="library-viewer-content"></div>
   `
@@ -830,14 +1477,21 @@ export async function openLibraryResource(
     }
 
     const nextBookmarked = !currentlyBookmarked
+    const bookmarkLabel = resource.format === 'pdf'
+      ? (nextBookmarked ? 'Remove bookmark' : 'Bookmark PDF')
+      : (nextBookmarked ? 'Remove bookmark' : 'Bookmark lesson')
+
     bookmarkButton.innerHTML = `
       <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M6 3.75h12v17l-6-4-6 4v-17z"
           ${nextBookmarked ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"'}/>
       </svg>
-      <span>${nextBookmarked ? 'Bookmarked' : 'Bookmark'}</span>
+      ${resource.format === 'pdf' ? `<span>${bookmarkLabel}</span>` : ''}
     `
     bookmarkButton.setAttribute('aria-pressed', String(nextBookmarked))
+    bookmarkButton.setAttribute('aria-label', bookmarkLabel)
+    bookmarkButton.setAttribute('title', bookmarkLabel)
+    bookmarkButton.closest('details')?.removeAttribute('open')
     window.dispatchEvent(new Event('clinical-crumbs:bookmarks-changed'))
   })
 
@@ -861,11 +1515,13 @@ export async function openLibraryResource(
       : 0
 
     const zoomStorageKey = `clinical-crumbs:lesson-zoom:${resource.uuid}`
+    const isPhoneReader = window.matchMedia('(max-width: 760px)').matches
 
     let lessonZoom = 100
     try {
       const savedZoom = Number(localStorage.getItem(zoomStorageKey))
       if (
+        !isPhoneReader &&
         localStorage.getItem(zoomStorageKey) !== null &&
         Number.isFinite(savedZoom) &&
         savedZoom >= 50 &&
@@ -885,7 +1541,9 @@ export async function openLibraryResource(
       if (zoomInput) zoomInput.value = String(lessonZoom)
 
       try {
-        localStorage.setItem(zoomStorageKey, String(lessonZoom))
+        if (!isPhoneReader) {
+          localStorage.setItem(zoomStorageKey, String(lessonZoom))
+        }
       } catch {
         // Zoom still works for this session if browser storage is unavailable.
       }
@@ -955,9 +1613,457 @@ export async function handleLibraryClick(
 ): Promise<boolean> {
   const db = await databasePromise
 
+  const editResourceButton = target.closest<HTMLElement>(
+    '[data-admin-edit-resource]',
+  )
+  if (editResourceButton) {
+    if (!isAdminBuild) return true
+
+    const uuid = editResourceButton.dataset.adminEditResource
+    if (!uuid) return true
+
+    try {
+      const resource = await db.get('learning_resources', uuid) as
+        LibraryResource | undefined
+
+      if (!resource) {
+        throw new Error('This resource no longer exists.')
+      }
+
+      if (resource.archivePath) {
+        throw new Error('Starter-library resources cannot be renamed individually.')
+      }
+
+      const titleInput = window.prompt('Rename this resource:', resource.title)
+      if (titleInput === null) return true
+
+      const title = titleInput.trim()
+      if (!title) {
+        window.alert('Please enter a name.')
+        return true
+      }
+
+      const allResources = await db.getAll('learning_resources') as LibraryResource[]
+      const duplicate = allResources.some(
+        other =>
+          other.uuid !== uuid &&
+          other.topicUuid === resource.topicUuid &&
+          other.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase(),
+      )
+
+      if (duplicate) {
+        window.alert('Another resource with that name already exists here.')
+        return true
+      }
+
+      await db.put('learning_resources', { ...resource, title })
+      await renderLibraryPage(container)
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Unable to rename this resource.',
+      )
+    }
+
+    return true
+  }
+
+  const deleteResourceButton = target.closest<HTMLElement>(
+    '[data-admin-delete-resource]',
+  )
+  if (deleteResourceButton) {
+    if (!isAdminBuild) return true
+
+    const uuid = deleteResourceButton.dataset.adminDeleteResource
+    if (!uuid) return true
+
+    try {
+      const resource = await db.get('learning_resources', uuid) as
+        LibraryResource | undefined
+
+      if (!resource) {
+        throw new Error('This resource no longer exists.')
+      }
+
+      if (resource.archivePath) {
+        throw new Error('Starter-library resources cannot be deleted individually.')
+      }
+
+      const confirmed = window.confirm(
+        `Delete "${resource.title}"?\n\n` +
+        'Its bookmark and reading history will also be removed. ' +
+        'The deletion will sync to your other devices.\n\n' +
+        'This action cannot be undone.',
+      )
+
+      if (!confirmed) return true
+
+      const device = await deviceIdentityRepository.getOrCreate()
+
+      await localSync.markLocalDeleted('bookmark', uuid, device.deviceId)
+      await localSync.markLocalDeleted('history', uuid, device.deviceId)
+
+      const tx = db.transaction(
+        ['learning_resources', 'bookmarks', 'reading_history'],
+        'readwrite',
+      )
+
+      tx.objectStore('learning_resources').delete(uuid)
+      tx.objectStore('bookmarks').delete(uuid)
+      tx.objectStore('reading_history').delete(uuid)
+
+      await tx.done
+      await renderLibraryPage(container)
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Unable to delete this resource.',
+      )
+    }
+
+    return true
+  }
+
+  const deleteNodeButton = target.closest<HTMLElement>('[data-admin-delete-node]')
+  if (deleteNodeButton) {
+    if (!isAdminBuild) return true
+
+    const uuid = deleteNodeButton.dataset.adminDeleteNode
+    if (!uuid) return true
+
+    try {
+      const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
+      const root = allNodes.find(node => node.uuid === uuid)
+
+      if (!root || root.isUserCreated !== true) {
+        throw new Error('Only administrator-created taxonomy entries can be deleted.')
+      }
+
+      const branch = new Map<string, LibraryNode>([[root.uuid, root]])
+      let added = true
+
+      while (added) {
+        added = false
+        for (const node of allNodes) {
+          if (
+            node.parentUuid &&
+            branch.has(node.parentUuid) &&
+            !branch.has(node.uuid)
+          ) {
+            branch.set(node.uuid, node)
+            added = true
+          }
+        }
+      }
+
+      const branchNodes = [...branch.values()]
+
+      if (branchNodes.some(node => node.isUserCreated !== true)) {
+        throw new Error(
+          'This branch contains published entries and cannot be deleted as a whole.',
+        )
+      }
+
+      const branchUuids = new Set(branch.keys())
+      const resources = await db.getAll('learning_resources') as Array<{
+        uuid: string
+        topicUuid: string
+        archivePath?: string
+      }>
+
+      const branchResources = resources.filter(
+        resource => branchUuids.has(resource.topicUuid),
+      )
+      const deletableResources = branchResources.filter(
+        resource => !resource.archivePath,
+      )
+      const protectedResources = branchResources.length - deletableResources.length
+
+      const depthOf = (node: LibraryNode): number => {
+        let depth = 0
+        let parentUuid = node.parentUuid
+        const visited = new Set<string>([node.uuid])
+
+        while (parentUuid && branchUuids.has(parentUuid)) {
+          if (visited.has(parentUuid)) {
+            throw new Error('A taxonomy cycle was detected. Nothing was deleted.')
+          }
+          visited.add(parentUuid)
+          depth += 1
+          parentUuid = branch.get(parentUuid)?.parentUuid
+        }
+
+        return depth
+      }
+
+      const deepestFirst = [...branchNodes].sort(
+        (a, b) => depthOf(b) - depthOf(a),
+      )
+
+      const confirmed = window.confirm(
+        `Delete "${root.title}" and its ${branchNodes.length - 1} descendant entr${branchNodes.length === 2 ? 'y' : 'ies'}?\n\n` +
+        `${deletableResources.length} non-starter resource(s) will also be deleted.\n` +
+        `${protectedResources} starter resource(s) will be preserved.\n\n` +
+        'This action cannot be undone.',
+      )
+
+      if (!confirmed) return true
+
+      const device = await deviceIdentityRepository.getOrCreate()
+
+      for (const node of deepestFirst) {
+        await localSync.deleteLocalTaxonomyNode(node.uuid, device.deviceId)
+      }
+
+      if (deletableResources.length > 0) {
+        const tx = db.transaction(
+          ['learning_resources', 'bookmarks', 'reading_history'],
+          'readwrite',
+        )
+
+        for (const resource of deletableResources) {
+          tx.objectStore('learning_resources').delete(resource.uuid)
+          tx.objectStore('bookmarks').delete(resource.uuid)
+          tx.objectStore('reading_history').delete(resource.uuid)
+        }
+
+        await tx.done
+      }
+
+      await renderLibraryPage(container)
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Unable to delete the taxonomy branch.',
+      )
+    }
+
+    return true
+  }
+
+  const editNodeButton = target.closest<HTMLElement>('[data-admin-edit-node]')
+  if (editNodeButton) {
+    if (!isAdminBuild) return true
+
+    const uuid = editNodeButton.dataset.adminEditNode
+    if (!uuid) return true
+
+    try {
+      const node = await db.get('taxonomy_nodes', uuid) as
+        (LibraryNode & Record<string, unknown>) | undefined
+
+      if (!node || node.isUserCreated !== true) {
+        throw new Error('Only administrator-created taxonomy entries can be edited.')
+      }
+
+      const titleInput = window.prompt('Edit the entry name:', node.title)
+      if (titleInput === null) return true
+
+      const title = titleInput.trim()
+      if (!title) {
+        window.alert('Please enter a name.')
+        return true
+      }
+
+      const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
+      const duplicate = allNodes.some(
+        other =>
+          other.uuid !== uuid &&
+          other.nodeType === node.nodeType &&
+          (other.parentUuid ?? null) === (node.parentUuid ?? null) &&
+          other.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase(),
+      )
+
+      if (duplicate) {
+        window.alert('Another entry with that name already exists at this level.')
+        return true
+      }
+
+      const slug = title
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+
+      if (!slug) {
+        window.alert('The name must contain at least one letter or number.')
+        return true
+      }
+
+      const device = await deviceIdentityRepository.getOrCreate()
+
+      await localSync.saveLocalTaxonomyNode({
+        deviceUuid: device.deviceId,
+        node: {
+          ...node,
+          title,
+          slug,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+
+      await renderLibraryPage(container)
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Unable to edit the taxonomy entry.',
+      )
+    }
+
+    return true
+  }
+
   if (target.closest('[data-library-home]')) {
     selection = { level: 'subjects' }
     await renderLibraryPage(container)
+    return true
+  }
+
+  const createNodeButton = target.closest<HTMLElement>('[data-admin-create-node]')
+  if (createNodeButton) {
+    if (!isAdminBuild) return true
+
+    const nodeType = createNodeButton.dataset.adminCreateNode
+    const expectedType =
+      selection.level === 'subjects' ? 'subject'
+        : selection.level === 'systems' ? 'system'
+          : selection.level === 'topics' ? 'topic'
+            : null
+
+    if (!expectedType || nodeType !== expectedType) return true
+
+    const titleInput = window.prompt(`Name of the new ${nodeType}:`)
+    if (titleInput === null) return true
+
+    const title = titleInput.trim()
+    if (!title) {
+      window.alert('Please enter a name.')
+      return true
+    }
+
+    try {
+      let parentUuid: string | null = null
+
+      if (nodeType === 'system' && selection.level === 'systems') {
+        parentUuid = selection.subject.uuid
+      } else if (nodeType === 'topic' && selection.level === 'topics') {
+        parentUuid = selection.system.uuid
+      }
+
+      const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
+      const siblings = allNodes.filter(
+        node =>
+          node.nodeType === nodeType &&
+          (node.parentUuid ?? null) === parentUuid,
+      )
+
+      const duplicate = siblings.some(
+        node => node.title.trim().toLocaleLowerCase() === title.toLocaleLowerCase(),
+      )
+      if (duplicate) {
+        window.alert('An entry with that name already exists at this level.')
+        return true
+      }
+
+      const uuid = crypto.randomUUID()
+      const slug = title
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+
+      if (!slug) {
+        window.alert('The name must contain at least one letter or number.')
+        return true
+      }
+
+      let path = uuid
+      let depth = 0
+
+      if (parentUuid) {
+        const parent = await db.get('taxonomy_nodes', parentUuid) as
+          (LibraryNode & { path?: string; depth?: number }) | undefined
+
+        if (!parent) {
+          throw new Error('The selected parent no longer exists.')
+        }
+
+        const resolveParentPath = async (
+          node: LibraryNode,
+          visited = new Set<string>(),
+        ): Promise<{ path: string; depth: number }> => {
+          if (visited.has(node.uuid)) {
+            throw new Error('A circular taxonomy relationship was detected.')
+          }
+          visited.add(node.uuid)
+
+          if (!node.parentUuid) {
+            return { path: node.uuid, depth: 0 }
+          }
+
+          const ancestor = await db.get(
+            'taxonomy_nodes',
+            node.parentUuid,
+          ) as LibraryNode | undefined
+
+          if (!ancestor) {
+            throw new Error('A taxonomy ancestor is missing.')
+          }
+
+          const parentLocation = await resolveParentPath(ancestor, visited)
+          return {
+            path: `${parentLocation.path}/${node.uuid}`,
+            depth: parentLocation.depth + 1,
+          }
+        }
+
+        const parentLocation = await resolveParentPath(parent)
+        path = `${parentLocation.path}/${uuid}`
+        depth = parentLocation.depth + 1
+      }
+
+      const now = new Date().toISOString()
+      const device = await deviceIdentityRepository.getOrCreate()
+
+      await localSync.saveLocalTaxonomyNode({
+        deviceUuid: device.deviceId,
+        node: {
+          schemaVersion: 1,
+          uuid,
+          parentUuid,
+          path,
+          depth,
+          nodeType,
+          title,
+          slug,
+          shortDescription: null,
+          iconKey: null,
+          sortOrder: siblings.length
+            ? Math.max(...siblings.map(node => node.sortOrder)) + 1
+            : 0,
+          curriculumPackUuid: null,
+          curriculumPackVersion: null,
+          isUserCreated: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+      })
+
+      await renderLibraryPage(container)
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Unable to create the taxonomy entry.',
+      )
+    }
+
     return true
   }
 
@@ -1012,7 +2118,7 @@ export async function handleLibraryClick(
   }
 
   if (target.closest('[data-library-viewer-back]')) {
-    await renderLibraryPage(container)
+    await goBackInLibrary(container)
     return true
   }
 
@@ -1020,6 +2126,11 @@ export async function handleLibraryClick(
 }
 
 export async function goBackInLibrary(container: HTMLElement): Promise<boolean> {
+  if (container.dataset.libraryLevel === 'viewer') {
+    await renderLibraryPage(container)
+    return true
+  }
+
   switch (selection.level) {
     case 'resources':
     case 'system-resources':

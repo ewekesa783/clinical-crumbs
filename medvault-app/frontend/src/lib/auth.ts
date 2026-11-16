@@ -1,4 +1,6 @@
 import { supabase } from './supabase'
+import { Capacitor } from '@capacitor/core'
+import { Browser } from '@capacitor/browser'
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js'
 
 function getClient() {
@@ -8,6 +10,10 @@ function getClient() {
 
   return supabase
 }
+
+export const androidAuthCallbackUrl = import.meta.env.VITE_ADMIN_MODE === 'true'
+  ? 'clinicalcrumbs-admin://login-callback/'
+  : 'clinicalcrumbs://login-callback/'
 
 export const auth = {
   get currentUser() {
@@ -41,6 +47,24 @@ export const auth = {
   },
 
   async signInWithGoogle() {
+    const isAndroid =
+      Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+
+    if (isAndroid) {
+      const result = await getClient().auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: androidAuthCallbackUrl,
+          skipBrowserRedirect: true,
+        },
+      })
+
+      if (result.error || !result.data.url) return result
+
+      await Browser.open({ url: result.data.url })
+      return result
+    }
+
     return getClient().auth.signInWithOAuth({
       provider: 'google',
       options: {

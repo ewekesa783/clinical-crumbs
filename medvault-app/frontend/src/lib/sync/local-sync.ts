@@ -190,6 +190,198 @@ export class IndexedDbLocalSyncDataSource {
     return next
   }
 
+  async saveLocalTaxonomyNode(input: {
+    node: Record<string, unknown>
+    deviceUuid: string
+  }): Promise<Record<string, unknown>> {
+    const node = input.node
+    const uuid = node.uuid
+    const nullableString = (value: unknown) =>
+      value === null || typeof value === 'string'
+    const nullableInteger = (value: unknown) =>
+      value === null || (typeof value === 'number' && Number.isInteger(value))
+
+    if (
+      typeof uuid !== 'string' ||
+      !uuid.trim() ||
+      node.schemaVersion !== 1 ||
+      node.isUserCreated !== true ||
+      !['subject', 'system', 'topic'].includes(String(node.nodeType)) ||
+      typeof node.title !== 'string' ||
+      typeof node.slug !== 'string' ||
+      typeof node.path !== 'string' ||
+      !Number.isInteger(node.depth) ||
+      !Number.isInteger(node.sortOrder) ||
+      !nullableString(node.parentUuid) ||
+      !nullableString(node.shortDescription) ||
+      !nullableString(node.iconKey) ||
+      !nullableString(node.curriculumPackUuid) ||
+      !nullableInteger(node.curriculumPackVersion) ||
+      typeof node.createdAt !== 'string' ||
+      !node.createdAt.endsWith('Z') ||
+      !Number.isFinite(Date.parse(node.createdAt)) ||
+      typeof node.updatedAt !== 'string' ||
+      !node.updatedAt.endsWith('Z') ||
+      !Number.isFinite(Date.parse(node.updatedAt))
+    ) {
+      throw new Error('Taxonomy node does not match the Flutter sync payload contract.')
+    }
+
+    if (!input.deviceUuid.trim()) {
+      throw new Error('Device UUID must not be empty.')
+    }
+
+    const payload: Record<string, unknown> = {
+      schemaVersion: 1,
+      uuid,
+      parentUuid: node.parentUuid,
+      path: node.path,
+      depth: node.depth,
+      nodeType: node.nodeType,
+      title: node.title,
+      slug: node.slug,
+      shortDescription: node.shortDescription,
+      iconKey: node.iconKey,
+      sortOrder: node.sortOrder,
+      curriculumPackUuid: node.curriculumPackUuid,
+      curriculumPackVersion: node.curriculumPackVersion,
+      isUserCreated: true,
+      createdAt: node.createdAt,
+      updatedAt: node.updatedAt,
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(
+      [RECORDS, TOMBSTONES, 'taxonomy_nodes'],
+      'readwrite',
+    )
+    const records = transaction.objectStore(RECORDS)
+    const tombstones = transaction.objectStore(TOMBSTONES)
+    const taxonomy = transaction.objectStore('taxonomy_nodes')
+    const key = recordKey('taxonomy', uuid)
+    const current = await records.get(key) as LocalSyncRecord | undefined
+    const tombstone = await tombstones.get(key) as LocalSyncTombstone | undefined
+
+    if (current?.isDeleted || tombstone) {
+      transaction.abort()
+      throw new Error(
+        'This taxonomy node has been deleted. Restore it explicitly before editing.',
+      )
+    }
+
+    if (node.parentUuid !== null) {
+      const parent = await taxonomy.get(node.parentUuid as string)
+      if (!parent && !PUBLISHED_TAXONOMY_UUIDS.has(node.parentUuid as string)) {
+        transaction.abort()
+        throw new Error('The taxonomy parent does not exist in the local or published curriculum.')
+      }
+    }
+
+    const existingNode = await taxonomy.get(uuid) as Record<string, unknown> | undefined
+    const savedNode = {
+      ...payload,
+      noteCount: typeof existingNode?.noteCount === 'number'
+        ? existingNode.noteCount
+        : 0,
+    }
+    const now = new Date().toISOString()
+
+    const next: LocalSyncRecord = current
+      ? {
+          ...current,
+          payload: structuredClone(payload),
+          deviceUuid: input.deviceUuid,
+          clientRevision: current.clientRevision + 1,
+          isDirty: true,
+          lastModifiedLocal: now,
+        }
+      : {
+          key,
+          entityType: 'taxonomy',
+          entityUuid: uuid,
+          payload: structuredClone(payload),
+          deviceUuid: input.deviceUuid,
+          clientRevision: 1,
+          serverVersion: null,
+          remoteId: null,
+          isDirty: true,
+          isDeleted: false,
+          lastModifiedLocal: now,
+          lastSyncedAt: null,
+        }
+
+    await taxonomy.put(savedNode)
+    await records.put(next)
+    await transaction.done
+    return savedNode
+  }
+
+  async deleteLocalTaxonomyNode(
+    entityUuid: string,
+    deviceUuid: string,
+  ): Promise<void> {
+    if (!entityUuid.trim() || !deviceUuid.trim()) {
+      throw new Error('Taxonomy and device UUIDs must not be empty.')
+    }
+
+    if (PUBLISHED_TAXONOMY_UUIDS.has(entityUuid)) {
+      throw new Error('Published taxonomy nodes cannot be deleted as personal records.')
+    }
+
+    const database = await databasePromise
+    const transaction = database.transaction(
+      [RECORDS, TOMBSTONES, 'taxonomy_nodes'],
+      'readwrite',
+    )
+    const records = transaction.objectStore(RECORDS)
+    const tombstones = transaction.objectStore(TOMBSTONES)
+    const taxonomy = transaction.objectStore('taxonomy_nodes')
+    const key = recordKey('taxonomy', entityUuid)
+    const current = await records.get(key) as LocalSyncRecord | undefined
+    const existing = await tombstones.get(key) as LocalSyncTombstone | undefined
+    const node = await taxonomy.get(entityUuid) as Record<string, unknown> | undefined
+
+    if (node && node.isUserCreated !== true) {
+      transaction.abort()
+      throw new Error('Published taxonomy nodes cannot be deleted.')
+    }
+
+    if (!node && !current && !existing) {
+      transaction.abort()
+      throw new Error('Taxonomy node was not found.')
+    }
+
+    if (existing?.isDirty) {
+      await taxonomy.delete(entityUuid)
+      await transaction.done
+      return
+    }
+
+    const now = new Date().toISOString()
+    const revision = Math.max(
+      current?.clientRevision ?? 0,
+      existing?.clientRevision ?? 0,
+    ) + 1
+
+    await records.delete(key)
+    await taxonomy.delete(entityUuid)
+    await tombstones.put({
+      key,
+      entityType: 'taxonomy',
+      entityUuid,
+      deviceUuid,
+      clientRevision: revision,
+      serverVersion: existing?.serverVersion ?? current?.serverVersion ?? null,
+      remoteId: existing?.remoteId ?? current?.remoteId ?? null,
+      isDirty: true,
+      isDeleted: true,
+      lastModifiedLocal: now,
+      lastSyncedAt: existing?.lastSyncedAt ?? current?.lastSyncedAt ?? null,
+    } satisfies LocalSyncTombstone)
+
+    await transaction.done
+  }
+
   async markLocalDeleted(
     entityType: SyncEntityType,
     entityUuid: string,
@@ -309,11 +501,12 @@ export class IndexedDbLocalSyncDataSource {
 
     const database = await databasePromise
     const transaction = database.transaction(
-      [RECORDS, TOMBSTONES],
+      [RECORDS, TOMBSTONES, 'taxonomy_nodes'],
       'readwrite',
     )
     const recordsStore = transaction.objectStore(RECORDS)
     const tombstonesStore = transaction.objectStore(TOMBSTONES)
+    const taxonomyStore = transaction.objectStore('taxonomy_nodes')
 
     const localRecords = new Map<string, LocalSyncRecord>(
       (await recordsStore.getAll() as LocalSyncRecord[]).map((item) => [item.key, item]),
@@ -391,6 +584,13 @@ export class IndexedDbLocalSyncDataSource {
 
         await tombstonesStore.put(nextTombstone)
         localTombstones.set(key, nextTombstone)
+
+        if (remote.entityType === 'taxonomy') {
+          if (!PUBLISHED_TAXONOMY_UUIDS.has(remote.entityUuid)) {
+            await taxonomyStore.delete(remote.entityUuid)
+          }
+        }
+
         result.applied++
         continue
       }
@@ -496,6 +696,11 @@ export class IndexedDbLocalSyncDataSource {
       }
 
       await recordsStore.put(next)
+
+      if (remote.entityType === 'taxonomy') {
+        await taxonomyStore.put(structuredClone(remote.payload))
+      }
+
       localRecords.set(key, next)
       result.applied++
     }

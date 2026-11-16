@@ -1,6 +1,6 @@
 import { openDB } from 'idb'
 
-export const databasePromise = openDB('clinical-crumbs-web', 6, {
+export const databasePromise = openDB('clinical-crumbs-web', 9, {
   upgrade(database) {
     if (!database.objectStoreNames.contains('device_identity')) {
       database.createObjectStore('device_identity')
@@ -74,6 +74,45 @@ export const databasePromise = openDB('clinical-crumbs-web', 6, {
       database.createObjectStore('question_bank_progress', {
         keyPath: 'sessionUuid',
       })
+    }
+
+    if (!database.objectStoreNames.contains('osce_packages')) {
+      const packages = database.createObjectStore('osce_packages', {
+        keyPath: 'uuid',
+      })
+      packages.createIndex('by_package_version', ['packageId', 'packageVersion'], {
+        unique: true,
+      })
+    }
+
+    if (!database.objectStoreNames.contains('osce_progress')) {
+      const progress = database.createObjectStore('osce_progress', {
+        keyPath: 'key',
+      })
+      progress.createIndex('by_package', 'packageUuid')
+      progress.createIndex('by_station', ['packageUuid', 'sectionId', 'stationId'])
+    }
+
+    if (!database.objectStoreNames.contains('osce_bookmarks')) {
+      const bookmarks = database.createObjectStore('osce_bookmarks', {
+        keyPath: 'key',
+      })
+      bookmarks.createIndex('by_package', 'packageUuid')
+      bookmarks.createIndex('by_date_added', 'dateAdded')
+    }
+
+    if (!database.objectStoreNames.contains('osce_assets')) {
+      const assets = database.createObjectStore('osce_assets', {
+        keyPath: 'key',
+      })
+      assets.createIndex('by_package', 'packageUuid')
+    }
+
+    if (!database.objectStoreNames.contains('notifications')) {
+      const notifications = database.createObjectStore('notifications', {
+        keyPath: 'id',
+      })
+      notifications.createIndex('by_created_at', 'createdAt')
     }
 
   },

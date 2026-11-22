@@ -1,7 +1,7 @@
 import { questionBankSessionRepository } from './repositories'
 import { questionBankPackageStorage } from './package-storage'
 import { readQuestionBankZip } from './archive-readers'
-import { getLessonProgress, saveLessonProgress, markLessonProgressOpened } from './lesson-progress'
+import { getLessonProgress, saveLessonProgress, markLessonProgressOpened, resetLessonProgress } from './lesson-progress'
 import type { HtmlQuizProgress } from './lesson-progress'
 import type { QuestionBankSession } from './types'
 
@@ -36,9 +36,18 @@ export class QuestionBankReader {
   private answers: Record<string, number> = {}
   private flipped: Record<string, boolean> = {}
   private htmlState: HtmlQuizProgress | undefined
+  private resetRevision = 0
   private objectUrls: string[] = []
   private messageHandler: ((event: MessageEvent) => void) | null = null
   private progressSaveTimer: ReturnType<typeof setTimeout> | null = null
+  private progressSavePromise: Promise<void> = Promise.resolve()
+  private progressResetPromise: Promise<void> = Promise.resolve()
+  private flushPromise: Promise<void> | null = null
+  private flushSequence = 0
+  private flushWaiters = new Map<string, {
+    resolve: () => void
+    reject: (error: Error) => void
+  }>()
   private openGeneration = 0
 
   private readonly container: HTMLElement
@@ -49,7 +58,15 @@ export class QuestionBankReader {
     this.onBack = onBack
   }
 
+  get sessionUuid(): string | null {
+    return this.session?.uuid ?? null
+  }
+
   async open(uuid: string): Promise<void> {
+    if (this.session) {
+      await this.flushProgress()
+    }
+
     this.destroy(false)
     const generation = ++this.openGeneration
     this.container.innerHTML = '<p class="question-bank-loading">Opening session…</p>'
@@ -67,6 +84,7 @@ export class QuestionBankReader {
       this.answers = progress.answers
       this.flipped = progress.flipped
       this.htmlState = progress.htmlState
+      this.resetRevision = progress.resetRevision
       await markLessonProgressOpened(uuid)
       if (generation !== this.openGeneration) return
 
@@ -95,20 +113,75 @@ export class QuestionBankReader {
           </div>
         </section>`
       this.container.querySelector('[data-reader-back]')
-        ?.addEventListener('click', this.onBack)
+        ?.addEventListener('click', () => { void this.goBack() })
     }
   }
 
-  flushProgress(): void {
-    this.saveProgress()
-    this.container
-      .querySelector<HTMLIFrameElement>('.question-bank-html-frame')
-      ?.contentWindow?.postMessage('CC_FLUSH', '*')
+  async flushProgress(): Promise<void> {
+    if (this.flushPromise) return this.flushPromise
+
+    const operation = (async () => {
+      if (this.progressSaveTimer !== null) {
+        clearTimeout(this.progressSaveTimer)
+        this.progressSaveTimer = null
+      }
+
+      await this.progressResetPromise
+      await this.saveProgress()
+
+      const iframe = this.container
+        .querySelector<HTMLIFrameElement>('.question-bank-html-frame')
+
+      if (!iframe?.contentWindow) return
+
+      const requestId = `${this.openGeneration}:${++this.flushSequence}`
+
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          this.flushWaiters.delete(requestId)
+          reject(new Error(
+            'The HTML question paper did not confirm its final progress save.',
+          ))
+        }, 5000)
+
+        this.flushWaiters.set(requestId, {
+          resolve: () => {
+            clearTimeout(timeout)
+            resolve()
+          },
+          reject: (error) => {
+            clearTimeout(timeout)
+            reject(error)
+          },
+        })
+
+        iframe.contentWindow!.postMessage(`CC_FLUSH:${requestId}`, '*')
+      })
+
+      await this.progressSavePromise
+    })()
+
+    this.flushPromise = operation
+
+    try {
+      await operation
+    } finally {
+      if (this.flushPromise === operation) {
+        this.flushPromise = null
+      }
+    }
   }
 
-  goBack(): void {
-    this.flushProgress()
-    this.onBack()
+  async goBack(): Promise<void> {
+    try {
+      await this.flushProgress()
+      this.onBack()
+    } catch (error) {
+      console.warn('Question Bank progress could not be flushed', error)
+      window.alert(
+        'Your Question Bank progress could not be saved. Please try again before leaving this paper.',
+      )
+    }
   }
 
   destroy(clear = true): void {
@@ -130,13 +203,14 @@ export class QuestionBankReader {
     if (clear) this.container.innerHTML = ''
   }
 
-  private saveProgress(): void {
-    if (!this.session) return
-    void saveLessonProgress(this.session.uuid, {
+  private saveProgress(): Promise<void> {
+    if (!this.session) return Promise.resolve()
+    const save = saveLessonProgress(this.session.uuid, {
       pageIndex: this.pageIndex,
       offsets: { ...this.offsets },
       answers: { ...this.answers },
       flipped: { ...this.flipped },
+      resetRevision: this.resetRevision,
       htmlState: this.htmlState
         ? {
             page: this.htmlState.page,
@@ -144,7 +218,10 @@ export class QuestionBankReader {
             started: this.htmlState.started,
           }
         : undefined,
-    }).catch((error) => console.warn('Could not save lesson progress', error))
+    })
+    this.progressSavePromise = save
+    void save.catch((error) => console.warn('Could not save lesson progress', error))
+    return save
   }
 
   private renderStructured(lesson: Record<string, unknown>): void {
@@ -168,7 +245,7 @@ export class QuestionBankReader {
       </section>`
 
     this.container.querySelector('[data-reader-back]')
-      ?.addEventListener('click', this.onBack)
+      ?.addEventListener('click', () => { void this.goBack() })
     this.container.querySelector('[data-previous]')
       ?.addEventListener('click', () => this.goTo(this.pageIndex - 1, pages))
     this.container.querySelector('[data-next]')
@@ -425,7 +502,7 @@ export class QuestionBankReader {
     </section>`
 
     this.container.querySelector('[data-reader-back]')
-      ?.addEventListener('click', this.onBack)
+      ?.addEventListener('click', () => { void this.goBack() })
 
     const iframe = this.container.querySelector<HTMLIFrameElement>('iframe')
     if (!iframe) return
@@ -440,6 +517,48 @@ export class QuestionBankReader {
         readerGeneration !== this.openGeneration ||
         this.session?.uuid !== sessionUuid
       ) return
+
+      if (event.data.startsWith('CC_FLUSHED:')) {
+        const requestId = event.data.slice('CC_FLUSHED:'.length)
+        const waiter = this.flushWaiters.get(requestId)
+        if (waiter) {
+          this.flushWaiters.delete(requestId)
+          void Promise.all([
+            this.progressSavePromise,
+            this.progressResetPromise,
+          ]).then(
+            () => waiter.resolve(),
+            (error) => waiter.reject(
+              error instanceof Error ? error : new Error(String(error)),
+            ),
+          )
+        }
+        return
+      }
+
+      if (event.data === 'CC_QUIZ_RESET') {
+        // Advance immediately so answers submitted just after Reset use the
+        // new revision. The reset operation is queued before those saves.
+        this.resetRevision += 1
+        this.pageIndex = 0
+        this.offsets = {}
+        this.answers = {}
+        this.flipped = {}
+        this.htmlState = undefined
+
+        this.progressResetPromise = resetLessonProgress(sessionUuid!).then((progress) => {
+          if (
+            readerGeneration !== this.openGeneration ||
+            this.session?.uuid !== sessionUuid
+          ) return
+
+          this.resetRevision = progress.resetRevision
+        })
+        void this.progressResetPromise.catch((error) => {
+          console.warn('Could not reset HTML quiz progress', error)
+        })
+        return
+      }
 
       if (event.data.startsWith('CC_SCROLL:')) {
         const offset = Number(event.data.slice(10))
@@ -503,6 +622,16 @@ export class QuestionBankReader {
           let savedQuizState = null
           let hasStoredSnapshot = false
           let started = false
+          let resetConfirmationAccepted = false
+
+          const originalConfirm = window.confirm.bind(window)
+          window.confirm = (message) => {
+            const accepted = originalConfirm(message)
+            if (String(message) === 'Clear all answers and start again?') {
+              resetConfirmationAccepted = accepted
+            }
+            return accepted
+          }
 
           const clampPage = (value) => Math.max(
             0,
@@ -584,7 +713,16 @@ export class QuestionBankReader {
           })
 
           jumpSel.addEventListener('change', () => reportQuizState())
-          resetBtn.addEventListener('click', () => reportQuizState())
+          resetBtn.addEventListener('click', () => {
+            if (resetConfirmationAccepted) {
+              resetConfirmationAccepted = false
+              savedQuizState = snapshotQuizState()
+              hasStoredSnapshot = true
+              parent.postMessage('CC_QUIZ_RESET', '*')
+            } else {
+              reportQuizState()
+            }
+          })
 
           startBtn.addEventListener('click', () => {
             if (hasStoredSnapshot && savedQuizState) {
@@ -614,9 +752,14 @@ export class QuestionBankReader {
           })
 
           window.addEventListener('message', (event) => {
-            if (event.data === 'CC_FLUSH') {
+            if (
+              typeof event.data === 'string' &&
+              event.data.startsWith('CC_FLUSH:')
+            ) {
+              const requestId = event.data.slice('CC_FLUSH:'.length)
               report(true)
               reportQuizState()
+              parent.postMessage('CC_FLUSHED:' + requestId, '*')
               return
             }
 

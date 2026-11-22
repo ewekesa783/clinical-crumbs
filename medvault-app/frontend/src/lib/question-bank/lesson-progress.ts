@@ -1,4 +1,5 @@
-const DB_NAME = 'clinical-crumbs-web'
+import { databasePromise } from '../sync/database'
+
 const STORE_NAME = 'question_bank_progress'
 
 export interface HtmlQuizProgress {
@@ -14,10 +15,9 @@ export interface LessonProgress {
   flipped: Record<string, boolean>
   htmlState?: HtmlQuizProgress
   lastOpenedAt?: string
+  resetRevision: number
 }
 
-// Serialise all operations for an individual paper. This prevents a new
-// reader from loading stale progress while an earlier reader is still saving.
 const pendingOperations = new Map<string, Promise<void>>()
 
 function enqueueSessionOperation<T>(
@@ -27,7 +27,6 @@ function enqueueSessionOperation<T>(
   const previous = pendingOperations.get(sessionUuid) ?? Promise.resolve()
   const result = previous.catch(() => undefined).then(operation)
   const settled = result.then(() => undefined, () => undefined)
-
   pendingOperations.set(sessionUuid, settled)
 
   void settled.then(() => {
@@ -39,19 +38,11 @@ function enqueueSessionOperation<T>(
   return result
 }
 
-function openProgressStore(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME)
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
 function normaliseProgress(value?: Partial<LessonProgress>): LessonProgress {
   return {
     pageIndex: Math.max(0, value?.pageIndex ?? 0),
-    offsets: value?.offsets ?? {},
-    answers: value?.answers ?? {},
+    offsets: { ...(value?.offsets ?? {}) },
+    answers: { ...(value?.answers ?? {}) },
     flipped: { ...(value?.flipped ?? {}) },
     htmlState: value?.htmlState
       ? {
@@ -61,76 +52,88 @@ function normaliseProgress(value?: Partial<LessonProgress>): LessonProgress {
         }
       : undefined,
     lastOpenedAt: value?.lastOpenedAt,
+    resetRevision: Math.max(0, value?.resetRevision ?? 0),
   }
 }
 
-async function readProgress(
-  sessionUuid: string,
-): Promise<LessonProgress> {
-  const database = await openProgressStore()
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = database
-        .transaction(STORE_NAME, 'readonly')
-        .objectStore(STORE_NAME)
-        .get(sessionUuid)
-
-      request.onsuccess = () => resolve(normaliseProgress(request.result))
-      request.onerror = () => reject(request.error)
-    })
-  } finally {
-    database.close()
-  }
+async function readProgress(sessionUuid: string): Promise<LessonProgress> {
+  const database = await databasePromise
+  const transaction = database.transaction(STORE_NAME, 'readonly')
+  const record = await transaction.store.get(sessionUuid)
+  await transaction.done
+  return normaliseProgress(record)
 }
 
 async function writeProgress(
   sessionUuid: string,
   progress: LessonProgress,
 ): Promise<void> {
-  const database = await openProgressStore()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, 'readwrite')
-      const store = transaction.objectStore(STORE_NAME)
-      const request = store.get(sessionUuid)
+  const database = await databasePromise
+  const transaction = database.transaction(STORE_NAME, 'readwrite')
+  const store = transaction.store
+  const existing = normaliseProgress(await store.get(sessionUuid))
 
-      request.onsuccess = () => {
-        const existing = normaliseProgress(request.result)
-        store.put({
-          sessionUuid,
-          ...existing,
-          ...progress,
-          lastOpenedAt: progress.lastOpenedAt ?? existing.lastOpenedAt,
-        })
-      }
-
-      request.onerror = () => transaction.abort()
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => reject(transaction.error)
-      transaction.onabort = () => reject(transaction.error)
-    })
-  } finally {
-    database.close()
+  // Reject snapshots from readers opened before an explicit paper reset.
+  if (progress.resetRevision !== existing.resetRevision) {
+    await transaction.done
+    return
   }
+
+  await store.put({
+    sessionUuid,
+    ...existing,
+    ...progress,
+    offsets: { ...existing.offsets, ...progress.offsets },
+    answers: { ...existing.answers, ...progress.answers },
+    flipped: { ...existing.flipped, ...progress.flipped },
+    htmlState: progress.htmlState
+      ? {
+          page: progress.htmlState.page,
+          answers: { ...progress.htmlState.answers },
+          started: progress.htmlState.started,
+        }
+      : existing.htmlState,
+    lastOpenedAt: progress.lastOpenedAt ?? existing.lastOpenedAt,
+    resetRevision: existing.resetRevision,
+  })
+  await transaction.done
 }
 
 export function getLessonProgress(
   sessionUuid: string,
 ): Promise<LessonProgress> {
-  return enqueueSessionOperation(
-    sessionUuid,
-    () => readProgress(sessionUuid),
-  )
+  return enqueueSessionOperation(sessionUuid, () => readProgress(sessionUuid))
 }
 
 export function saveLessonProgress(
   sessionUuid: string,
   progress: LessonProgress,
 ): Promise<void> {
-  return enqueueSessionOperation(
-    sessionUuid,
-    () => writeProgress(sessionUuid, progress),
-  )
+  return enqueueSessionOperation(sessionUuid, () => writeProgress(sessionUuid, progress))
+}
+
+export function resetLessonProgress(
+  sessionUuid: string,
+): Promise<LessonProgress> {
+  return enqueueSessionOperation(sessionUuid, async () => {
+    const database = await databasePromise
+    const transaction = database.transaction(STORE_NAME, 'readwrite')
+    const store = transaction.store
+    const existing = normaliseProgress(await store.get(sessionUuid))
+    const reset: LessonProgress = {
+      pageIndex: 0,
+      offsets: {},
+      answers: {},
+      flipped: {},
+      htmlState: undefined,
+      lastOpenedAt: existing.lastOpenedAt,
+      resetRevision: existing.resetRevision + 1,
+    }
+
+    await store.put({ sessionUuid, ...reset })
+    await transaction.done
+    return reset
+  })
 }
 
 export function markLessonProgressOpened(
@@ -150,27 +153,15 @@ export async function getAllLessonProgress(): Promise<
 > {
   await Promise.all([...pendingOperations.values()])
 
-  const database = await openProgressStore()
-  try {
-    return await new Promise((resolve, reject) => {
-      const request = database
-        .transaction(STORE_NAME, 'readonly')
-        .objectStore(STORE_NAME)
-        .getAll()
+  const database = await databasePromise
+  const transaction = database.transaction(STORE_NAME, 'readonly')
+  const records = await transaction.store.getAll() as Array<
+    Partial<LessonProgress> & { sessionUuid: string }
+  >
+  await transaction.done
 
-      request.onsuccess = () => {
-        const records = request.result as Array<
-          Partial<LessonProgress> & { sessionUuid: string }
-        >
-        resolve(records.map((record) => ({
-          sessionUuid: record.sessionUuid,
-          ...normaliseProgress(record),
-        })))
-      }
-
-      request.onerror = () => reject(request.error)
-    })
-  } finally {
-    database.close()
-  }
+  return records.map((record) => ({
+    sessionUuid: record.sessionUuid,
+    ...normaliseProgress(record),
+  }))
 }

@@ -206,143 +206,47 @@ app.innerHTML = `
           <p class="subtitle">Pick up where you left off.</p>
         </section>
 
-        <section class="dashboard-grid dashboard-grid-top" aria-label="Your learning activity">
-          <article class="dashboard-card resume-card">
-            <div class="resume-copy">
-              <div class="resume-kicker">
-                <span class="resume-play-icon" aria-hidden="true">▶</span>
-                <span>RESUME READING</span>
-              </div>
-              <div class="resume-content">
-                <h2 data-resume-title>Resume Reading</h2>
-                <p data-resume-kind>Note</p>
-              </div>
-              <button class="card-action resume-action" type="button" disabled>
-                Continue reading <span aria-hidden="true">→</span>
-              </button>
-            </div>
-
-            <div class="resume-document-preview" aria-hidden="true">
-              <div class="resume-document-heading"></div>
-              <div class="resume-document-line"></div>
-              <div class="resume-document-line resume-line-short"></div>
-              <div class="resume-document-line resume-line-medium"></div>
-              <svg class="resume-study-diagram" viewBox="0 0 200 70" fill="none">
-                <rect x="2" y="22" width="56" height="26" rx="6" fill="var(--resume-diagram-a)"/>
-                <rect x="72" y="4" width="56" height="26" rx="6" fill="var(--resume-diagram-b)"/>
-                <rect x="72" y="40" width="56" height="26" rx="6" fill="var(--resume-diagram-c)"/>
-                <rect x="142" y="22" width="56" height="26" rx="6" fill="var(--resume-diagram-d)"/>
-                <path d="M58 35h8M128 17h6l8 14M128 53h6l8-14"
-                  stroke="var(--resume-diagram-line)" stroke-width="2" fill="none"/>
+        <section class="resume" aria-label="Resume reading">
+          <svg class="diagram" viewBox="0 0 130 120" aria-hidden="true">
+            <rect class="box" x="2" y="42" width="40" height="24" rx="3"/>
+            <rect class="box hot" x="76" y="8" width="48" height="24" rx="3"/>
+            <rect class="box" x="76" y="76" width="48" height="24" rx="3"/>
+            <path class="link" d="M42 54h14v-34h20M56 54v34h20"/>
+          </svg>
+          <span class="tag-red">RESUME READING</span>
+          <h2 data-resume-title>Resume Reading</h2>
+          <div class="kind" data-resume-kind>Note</div>
+          <div class="actions">
+            <button class="btn btn-solid resume-action" type="button">
+              Continue reading
+              <svg class="stroke-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
               </svg>
-              <div class="resume-document-line resume-line-medium"></div>
-              <div class="resume-document-line resume-line-short"></div>
-            </div>
-          </article>
-
-          <article class="dashboard-card bookmarks-card">
-            <div class="card-topline">
-              <span class="card-kicker">SAVED FOR LATER</span>
-              <span class="card-symbol"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.75h12v16.5l-6-4-6 4z"/></svg></span>
-            </div>
-            <div class="standard-card-content">
-              <div class="dashboard-bookmarks-heading">
-                <h2>Bookmarks</h2>
-                <button
-                  class="clear-bookmarks-button"
-                  type="button"
-                  data-clear-bookmarks
-                  aria-label="Delete all bookmarks"
-                  title="Delete all bookmarks"
-                >
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3.5 6h17M9 6V4h6v2m3 0-.8 14H6.8L6 6m4 4v6m4-6v6"/>
-                  </svg>
-                </button>
-              </div>
-              <p>Keep the important things close at hand.</p>
-              <div class="dashboard-bookmark-preview" data-dashboard-bookmarks>
-                <p class="recent-history-empty">Your saved resources will appear here.</p>
-              </div>
-            </div>
-            <svg class="bookmarks-decoration" viewBox="0 0 150 120" fill="none" aria-hidden="true">
-              <path d="M32 20C32 16.7 34.7 14 38 14H112C115.3 14 118 16.7 118 20V104L75 84L32 104V20Z" fill="#C18A45" opacity=".15"/>
-              <path d="M43 28C43 24.7 45.7 22 49 22H101C104.3 22 107 24.7 107 28V90L75 75L43 90V28Z" fill="#C18A45" opacity=".35"/>
-              <path d="M75 38L80 51L94 52L83 61L86 75L75 67L64 75L67 61L56 52L70 51L75 38Z" fill="#A86F48"/>
-              <circle cx="24" cy="35" r="3" fill="#C18A45" opacity=".65"/>
-              <circle cx="126" cy="73" r="4" fill="#526C70" opacity=".6"/>
-              <path d="M19 83L24 73L29 83L39 88L29 93L24 103L19 93L9 88L19 83Z" fill="#526C70" opacity=".45"/>
-            </svg>
-            <button class="card-action" type="button">
-              View bookmarks <span>→</span>
             </button>
-          </article>
+          </div>
         </section>
 
-        <section class="dashboard-grid dashboard-grid-bottom" aria-label="Explore and continue studying">
-          <article class="dashboard-card library-card">
-            <div class="card-topline">
-              <span class="card-kicker">EXPLORE YOUR RESOURCES</span>
-              <span class="card-symbol">▤</span>
-            </div>
-            <div class="standard-card-content library-card-content">
-              <h2>Browse library</h2>
-              <p>Explore subjects, specialties and topics.</p>
-            </div>
-            <svg class="library-illustration" viewBox="0 0 240 190" fill="none" aria-hidden="true">
-              <ellipse cx="125" cy="169" rx="100" ry="9" fill="currentColor" opacity=".08"/>
-              <g transform="translate(23 24) rotate(-8 35 75)">
-                <rect x="5" y="17" width="45" height="132" rx="5" fill="#A86F48"/>
-                <rect x="11" y="24" width="33" height="118" rx="2" fill="#D6A477"/>
-                <path d="M17 42H38M17 48H35" stroke="#F2D9B9" stroke-width="2" stroke-linecap="round"/>
-                <path d="M27 76L33 88L27 100L21 88L27 76Z" fill="#F2D9B9" opacity=".9"/>
-                <path d="M17 127H38" stroke="#F2D9B9" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <g transform="translate(77 7) rotate(3 30 80)">
-                <rect x="4" y="10" width="49" height="145" rx="5" fill="#526C70"/>
-                <rect x="10" y="17" width="37" height="131" rx="2" fill="#8DA7A0"/>
-                <path d="M17 37H40M17 43H37" stroke="#EADCC8" stroke-width="2" stroke-linecap="round"/>
-                <circle cx="28.5" cy="84" r="12" stroke="#EADCC8" stroke-width="2"/>
-                <path d="M28.5 76V92M20.5 84H36.5" stroke="#EADCC8" stroke-width="1.5"/>
-                <path d="M17 132H40" stroke="#EADCC8" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <g transform="translate(132 20) rotate(8 30 70)">
-                <rect x="4" y="13" width="48" height="133" rx="5" fill="#C18A45"/>
-                <rect x="10" y="20" width="36" height="119" rx="2" fill="#E2BC78"/>
-                <path d="M17 40H39M17 46H36" stroke="#704F30" stroke-width="2" stroke-linecap="round" opacity=".8"/>
-                <path d="M28 72C21 72 18 80 28 93C38 80 35 72 28 72Z" fill="#704F30" opacity=".75"/>
-                <path d="M17 124H39" stroke="#704F30" stroke-width="2" stroke-linecap="round" opacity=".8"/>
-              </g>
-              <g transform="translate(180 48) rotate(13 20 55)">
-                <rect x="3" y="8" width="37" height="105" rx="4" fill="#8B6674"/>
-                <rect x="8" y="14" width="27" height="93" rx="2" fill="#C69BA6"/>
-                <path d="M14 34H29M14 40H27M14 89H29" stroke="#F1DFD9" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <path d="M32 22L37 11M195 24L202 14M212 92L223 88" stroke="#B88B54" stroke-width="2" stroke-linecap="round"/>
-              <circle cx="34" cy="8" r="3" fill="#B88B54"/>
-              <circle cx="207" cy="12" r="2.5" fill="#B88B54"/>
-            </svg>
-            <button class="card-action" type="button">
-              Open library <span>→</span>
-            </button>
-          </article>
+        <div class="section-head">
+          <h2>Continue studying</h2>
+          <div class="section-head-actions">
+            <span class="count" data-reading-count>0 RECENT</span>
+            <button class="dashboard-view-all" type="button" data-view-all-history>View all</button>
+          </div>
+        </div>
+        <div class="row recent-notes-grid" data-recent-reading-history>
+          <p class="recent-history-empty">Your recently opened learning materials will appear here.</p>
+        </div>
 
-          <article class="dashboard-card studying-card">
-            <div class="card-topline">
-              <span class="card-kicker">YOUR RECENT ACTIVITY</span>
-              <span class="card-symbol">↗</span>
-            </div>
-            <div class="studying-content">
-              <h2>Continue studying</h2>
-              <div class="recent-notes-grid" data-recent-reading-history>
-                <p class="recent-history-empty">Your recently opened learning materials will appear here.</p>
-              </div>
-            </div>
-            <button class="card-action" type="button" data-action="view-history">
-              View reading history <span>→</span>
-            </button>
-          </article>
-        </section>
+        <div class="section-head tight">
+          <h2>Bookmarks</h2>
+          <div class="section-head-actions">
+            <span class="count" data-bookmark-count>0 SAVED</span>
+            <button class="dashboard-view-all" type="button" data-view-all-bookmarks>View all</button>
+          </div>
+        </div>
+        <div class="row dashboard-bookmark-preview" data-dashboard-bookmarks>
+          <p class="recent-history-empty">Your saved resources will appear here.</p>
+        </div>
       </div>
     </main>
 
@@ -1195,16 +1099,41 @@ let osceReader: OsceReader | null = null
 let osceView: DocumentFragment | null = null
 let osceReaderView: DocumentFragment | null = null
 
-dashboardContent.addEventListener('question-bank-open-session', (event: Event) => {
+dashboardContent.addEventListener('question-bank-open-session', async (event: Event) => {
   const detail = (event as CustomEvent<{ uuid: string }>).detail
   if (!detail?.uuid) return
 
-  questionBankReader?.destroy()
-  const returnToHome = document.querySelector<HTMLAnchorElement>(
+  const currentPage = document.querySelector<HTMLAnchorElement>(
     '.nav-item[data-page].active',
-  )?.dataset.page !== 'question-bank'
+  )?.dataset.page
+
+  if (questionBankReader?.sessionUuid === detail.uuid) {
+    if (currentPage !== 'question-bank' && questionBankReaderView) {
+      await navigateTo('question-bank')
+    }
+    return
+  }
+
+  if (questionBankReader) {
+    try {
+      await questionBankReader.flushProgress()
+    } catch (error) {
+      console.warn('Could not save the current paper before opening another', error)
+      window.alert(
+        'Your current paper progress could not be saved. Please try again before opening another paper.',
+      )
+      return
+    }
+
+    questionBankReaderView = null
+    questionBankReader.destroy()
+    questionBankReader = null
+  }
+
+  const returnToHome = currentPage !== 'question-bank'
 
   questionBankReader = new QuestionBankReader(dashboardContent, () => {
+    questionBankReaderView = null
     questionBankReader?.destroy()
     questionBankReader = null
 
@@ -1481,7 +1410,18 @@ dashboardContent.addEventListener('osce-open-station', (event: Event) => {
 
   }
 
-  async function navigateTo(page: string): Promise<void | undefined> {
+  let navigationQueue: Promise<void> = Promise.resolve()
+
+  function navigateTo(page: string): Promise<void | undefined> {
+    const nextNavigation = navigationQueue.then(() => performNavigation(page))
+    navigationQueue = nextNavigation.then(
+      () => undefined,
+      () => undefined,
+    )
+    return nextNavigation
+  }
+
+  async function performNavigation(page: string): Promise<void | undefined> {
     if (!dashboardContent) return
 
     let pendingNavigation: Promise<void> | undefined
@@ -1489,6 +1429,15 @@ dashboardContent.addEventListener('osce-open-station', (event: Event) => {
     const currentPage = document.querySelector<HTMLAnchorElement>(
       '.nav-item[data-page].active',
     )?.dataset.page
+
+    if (
+      page === 'question-bank' &&
+      currentPage === 'question-bank' &&
+      questionBankReader !== null &&
+      questionBankReaderView === null
+    ) {
+      return
+    }
 
     if (currentPage === 'library' && page !== 'library') {
       window.dispatchEvent(
@@ -1502,8 +1451,21 @@ dashboardContent.addEventListener('osce-open-station', (event: Event) => {
       libraryLoadGeneration += 1
     }
 
-    if (questionBankReader !== null && page !== 'question-bank') {
-      questionBankReader.flushProgress()
+    if (
+      questionBankReader !== null &&
+      questionBankReaderView === null &&
+      (currentPage !== 'question-bank' || page !== 'question-bank')
+    ) {
+      try {
+        await questionBankReader.flushProgress()
+      } catch (error) {
+        console.warn('Could not save Question Bank progress before navigation', error)
+        window.alert(
+          'Your Question Bank progress could not be saved. Please try again before leaving this paper.',
+        )
+        return
+      }
+
       questionBankReaderView = document.createDocumentFragment()
       while (dashboardContent.firstChild) {
         questionBankReaderView.append(dashboardContent.firstChild)
@@ -1746,8 +1708,8 @@ dashboardContent.addEventListener('osce-open-station', (event: Event) => {
         return
       }
 
-      if (questionBankReader) {
-        questionBankReader.goBack()
+      if (questionBankReader && questionBankReaderView === null) {
+        void questionBankReader.goBack()
         return
       }
 

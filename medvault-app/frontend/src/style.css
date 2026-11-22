@@ -5397,6 +5397,198 @@ html:not(.is-android-app) .theme-choice-copy strong {
   background: var(--surface);
 }
 
+/* Persistent lesson annotation controls */
+.library-reader-action-group {
+  overflow: visible;
+}
+
+.library-annotation-control {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.library-annotation-button {
+  position: relative;
+}
+
+.library-annotation-button.is-active {
+  color: var(--accent, #243B6B);
+  background: var(--surface-muted);
+}
+
+.library-annotation-color {
+  position: absolute;
+  right: 5px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: #F6D32D;
+}
+
+.library-annotation-panel {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 9px);
+  right: 0;
+  width: 260px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  color: var(--text-primary);
+}
+
+.library-annotation-panel[hidden],
+.library-annotation-custom-grid[hidden] {
+  display: none;
+}
+
+.library-annotation-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.library-annotation-panel-heading {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.library-annotation-history {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.library-annotation-history-button {
+  display: grid;
+  width: 27px;
+  height: 27px;
+  padding: 4px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.library-annotation-history-button svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.library-annotation-history-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.library-annotation-quick-colors {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 9px;
+}
+
+.library-annotation-quick-colors button,
+.library-annotation-color-family button {
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.library-annotation-quick-colors button.is-selected,
+.library-annotation-color-family button.is-selected {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.library-annotation-custom-toggle,
+.library-annotation-mode-toggle {
+  width: 100%;
+  min-height: 34px;
+  margin-top: 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.library-annotation-custom-icon {
+  display: grid;
+  width: 34px;
+  min-height: 34px;
+  margin-left: auto;
+  padding: 7px;
+  place-items: center;
+}
+
+.library-annotation-custom-icon svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.library-annotation-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 10px;
+  row-gap: 8px;
+  margin-top: 12px;
+}
+
+.library-annotation-color-family {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.library-annotation-color-family span {
+  min-height: 26px;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 1.1;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.library-annotation-color-family button {
+  width: 20px;
+  height: 20px;
+}
+
+.library-annotation-mode-toggle[aria-pressed="true"] {
+  border-color: var(--accent, #243B6B);
+  background: var(--surface-muted);
+  font-weight: 700;
+}
+
+@media (max-width: 760px) {
+  .library-annotation-control {
+    display: none;
+  }
+}
+
 .library-reader-action-group button {
   display: grid;
   width: 38px;
@@ -5422,6 +5614,29 @@ html:not(.is-android-app) .theme-choice-copy strong {
 .library-reader-action-group button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+
+/* Keep annotation colour swatches independent of reader action buttons. */
+.library-annotation-control .library-annotation-quick-colors button,
+.library-annotation-control .library-annotation-color-family button {
+  display: block;
+  width: 27px;
+  height: 27px;
+  min-width: 27px;
+  min-height: 27px;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+}
+
+.library-annotation-control .library-annotation-color-family button {
+  width: 27px;
+  height: 27px;
+  min-width: 27px;
+  min-height: 27px;
 }
 
 .library-reader-action-group svg,

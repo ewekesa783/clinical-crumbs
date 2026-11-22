@@ -9,6 +9,12 @@ import {
   recordResourceOpened,
   saveReadingProgress,
 } from './reading-history'
+import {
+  deleteHighlight,
+  getHighlights,
+  saveHighlight,
+  type LessonHighlight,
+} from './highlights'
 import { addBookmark, isBookmarked, removeBookmark } from './bookmarks'
 import { getReadingPreferences, type ReadingPreferences } from './reading-preferences'
 import JSZip from 'jszip'
@@ -41,8 +47,8 @@ interface LibraryResource {
 type LibrarySelection =
   | { level: 'subjects' }
   | { level: 'systems'; subject: LibraryNode }
-  | { level: 'topics'; subject: LibraryNode; system: LibraryNode }
-  | { level: 'resources'; subject: LibraryNode; system: LibraryNode; topic: LibraryNode }
+  | { level: 'topics'; subject: LibraryNode; system: LibraryNode; topicPath?: LibraryNode[] }
+  | { level: 'resources'; subject: LibraryNode; system: LibraryNode; topic: LibraryNode; topicPath?: LibraryNode[] }
   | { level: 'system-resources'; subject: LibraryNode; system: LibraryNode }
 
 
@@ -50,6 +56,7 @@ let selection: LibrarySelection = { level: 'subjects' }
 let activeLibraryLessonFrame: HTMLIFrameElement | null = null
 let activePdfProgressFlush: (() => void) | null = null
 const pendingLibraryLessonFrames = new Map<MessageEventSource, string>()
+const redoHighlightStacks = new Map<string, LessonHighlight[]>()
 
 export function updateActiveLessonReadingPreferences(preferences: ReadingPreferences): void {
   activeLibraryLessonFrame?.contentWindow?.postMessage({
@@ -67,23 +74,150 @@ window.addEventListener('clinical-crumbs-flush-reading-progress', () => {
 
 window.addEventListener('message', event => {
   const message = event.data
+  if (!message || typeof message !== 'object') return
 
-  if (message?.type !== 'clinical-crumbs-reading-scroll') return
+  if (message.type === 'clinical-crumbs-reading-scroll') {
+    const frame = activeLibraryLessonFrame
+    const isActiveFrame = !!frame && event.source === frame.contentWindow && frame.dataset.resourceUuid === message.resourceUuid
+    const pendingResourceUuid = event.source ? pendingLibraryLessonFrames.get(event.source) : undefined
+
+    if (!isActiveFrame && pendingResourceUuid !== message.resourceUuid) return
+    if (pendingResourceUuid === message.resourceUuid && event.source) pendingLibraryLessonFrames.delete(event.source)
+
+    const scrollTop = Number(message.scrollTop)
+    if (!Number.isFinite(scrollTop) || scrollTop < 0) return
+
+    void saveReadingProgress(message.resourceUuid, {
+      kind: 'htmlLesson',
+      scrollTop,
+    })
+    return
+  }
 
   const frame = activeLibraryLessonFrame
-  const isActiveFrame = !!frame && event.source === frame.contentWindow && frame.dataset.resourceUuid === message.resourceUuid
-  const pendingResourceUuid = event.source ? pendingLibraryLessonFrames.get(event.source) : undefined
+  const resourceUuid = message.resourceUuid
+  const isActiveFrame = !!frame &&
+    event.source === frame.contentWindow &&
+    frame.dataset.resourceUuid === resourceUuid
 
-  if (!isActiveFrame && pendingResourceUuid !== message.resourceUuid) return
-  if (pendingResourceUuid === message.resourceUuid && event.source) pendingLibraryLessonFrames.delete(event.source)
+  if (!isActiveFrame || typeof resourceUuid !== 'string') return
 
-  const scrollTop = Number(message.scrollTop)
-  if (!Number.isFinite(scrollTop) || scrollTop < 0) return
+  if (message.type === 'clinical-crumbs-annotation-dismiss') {
+    const panel = document.querySelector<HTMLElement>('[data-annotation-panel]')
+    const toggle = document.querySelector<HTMLButtonElement>('[data-annotation-toggle]')
 
-  void saveReadingProgress(message.resourceUuid, {
-    kind: 'htmlLesson',
-    scrollTop,
-  })
+    if (panel) panel.hidden = true
+    toggle?.setAttribute('aria-expanded', 'false')
+    return
+  }
+
+  const sendHighlights = async () => {
+    const highlights = await getHighlights(resourceUuid)
+
+    if (
+      activeLibraryLessonFrame !== frame ||
+      frame.dataset.resourceUuid !== resourceUuid
+    ) return
+
+    const undoButton = document.querySelector<HTMLButtonElement>('[data-annotation-undo]')
+    const redoButton = document.querySelector<HTMLButtonElement>('[data-annotation-redo]')
+    if (undoButton) undoButton.disabled = highlights.length === 0
+    if (redoButton) {
+      redoButton.disabled = (redoHighlightStacks.get(resourceUuid)?.length ?? 0) === 0
+    }
+
+    frame.contentWindow?.postMessage({
+      type: 'clinical-crumbs-highlights-list',
+      resourceUuid,
+      highlights,
+    }, '*')
+  }
+
+  if (message.type === 'clinical-crumbs-highlights-request') {
+    void sendHighlights()
+    return
+  }
+
+  if (message.type === 'clinical-crumbs-highlight-create') {
+    console.info('[CC highlight] Parent received create message', message)
+    const candidate = message.highlight
+    if (!candidate || typeof candidate !== 'object') return
+
+    const { quote, prefix, suffix, startOffset, endOffset, color } = candidate
+
+    if (
+      typeof quote !== 'string' ||
+      quote.length === 0 ||
+      quote.length > 20000 ||
+      typeof prefix !== 'string' || prefix.length > 100 ||
+      typeof suffix !== 'string' || suffix.length > 100 ||
+      !Number.isSafeInteger(startOffset) ||
+      !Number.isSafeInteger(endOffset) ||
+      startOffset < 0 ||
+      endOffset <= startOffset ||
+      endOffset - startOffset !== quote.length ||
+      typeof color !== 'string' ||
+      !/^#[0-9a-fA-F]{6}$/.test(color)
+    ) return
+
+    console.info('[CC highlight] Parent accepted highlight; saving to IndexedDB')
+    const now = Date.now()
+    const highlight: LessonHighlight = {
+      id: (() => {
+        const bytes = new Uint8Array(16)
+
+        if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+          crypto.getRandomValues(bytes)
+        } else {
+          for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = Math.floor(Math.random() * 256)
+          }
+        }
+
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+
+        const hex = Array.from(bytes, byte =>
+          byte.toString(16).padStart(2, '0')
+        ).join('')
+
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+      })(),
+      resourceUuid,
+      quote,
+      prefix,
+      suffix,
+      startOffset,
+      endOffset,
+      color,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    void saveHighlight(highlight)
+      .then(() => {
+        console.info('[CC highlight] IndexedDB save succeeded')
+        redoHighlightStacks.delete(resourceUuid)
+        return sendHighlights()
+      })
+      .catch(error => {
+        console.error('[CC highlight] IndexedDB save failed', error)
+      })
+    return
+  }
+
+  if (message.type === 'clinical-crumbs-highlight-delete') {
+    if (typeof message.highlightId !== 'string') return
+
+    void getHighlights(resourceUuid).then(async highlights => {
+      const existing = highlights.find(item => item.id === message.highlightId)
+      if (!existing) return
+
+      await deleteHighlight(existing.id)
+      redoHighlightStacks.delete(resourceUuid)
+      await sendHighlights()
+    })
+  }
 })
 
 
@@ -358,8 +492,10 @@ function breadcrumb(selection: LibrarySelection): string {
     parts.push(`<span>›</span><button type="button" data-library-system="${selection.system.uuid}">${escapeHtml(selection.system.title)}</button>`)
   }
 
-  if (selection.level === 'resources') {
-    parts.push(`<span>›</span><span>${escapeHtml(selection.topic.title)}</span>`)
+  if (selection.level === 'topics' || selection.level === 'resources') {
+    for (const topic of selection.topicPath ?? []) {
+      parts.push(`<span>›</span><span>${escapeHtml(topic.title)}</span>`)
+    }
   }
 
   return parts.join('')
@@ -371,8 +507,15 @@ function pageHeading(selection: LibrarySelection): { title: string; subtitle: st
       return { title: 'Your library.', subtitle: 'Choose a subject to explore its learning resources.' }
     case 'systems':
       return { title: selection.subject.title, subtitle: 'Choose a system to continue.' }
-    case 'topics':
-      return { title: selection.system.title, subtitle: 'Explore the topics in this system.' }
+    case 'topics': {
+      const currentTopic = selection.topicPath?.[selection.topicPath.length - 1]
+      return {
+        title: currentTopic?.title ?? selection.system.title,
+        subtitle: currentTopic
+          ? 'Explore its subtopics and learning resources.'
+          : 'Explore the topics in this system.',
+      }
+    }
     case 'resources':
       return { title: selection.topic.title, subtitle: 'Learning resources for this topic.' }
     case 'system-resources':
@@ -684,6 +827,388 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
 })()
 </script>`
 
+  const highlightDisplayScript = `
+<script>
+(() => {
+  const resourceUuid = ${JSON.stringify(resourceUuid)}
+
+  function collectTextNodes() {
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          const parent = node.parentElement
+          if (!parent || !node.nodeValue) return NodeFilter.FILTER_REJECT
+
+          if (parent.closest(
+            'script, style, noscript, textarea, input, select, option, ' +
+            '[data-clinical-crumbs-highlight-ui]'
+          )) {
+            return NodeFilter.FILTER_REJECT
+          }
+
+          return NodeFilter.FILTER_ACCEPT
+        },
+      }
+    )
+
+    const nodes = []
+    let node
+    while ((node = walker.nextNode())) nodes.push(node)
+    return nodes
+  }
+
+  function locateHighlight(highlight, nodes) {
+    const quote = highlight.quote
+    const text = nodes.map(node => node.nodeValue || '').join('')
+    const start = Number(highlight.startOffset)
+    const end = Number(highlight.endOffset)
+
+    if (
+      Number.isSafeInteger(start) &&
+      Number.isSafeInteger(end) &&
+      start >= 0 &&
+      end > start &&
+      text.slice(start, end) === quote
+    ) {
+      return start
+    }
+
+    let candidate = text.indexOf(quote)
+    while (candidate !== -1) {
+      const prefix = text.slice(
+        Math.max(0, candidate - highlight.prefix.length),
+        candidate
+      )
+      const suffix = text.slice(
+        candidate + quote.length,
+        candidate + quote.length + highlight.suffix.length
+      )
+
+      if (
+        (!highlight.prefix || prefix.endsWith(highlight.prefix)) &&
+        (!highlight.suffix || suffix.startsWith(highlight.suffix))
+      ) {
+        return candidate
+      }
+
+      candidate = text.indexOf(quote, candidate + 1)
+    }
+
+    return -1
+  }
+
+  function applyHighlight(highlight) {
+    const nodes = collectTextNodes()
+    const start = locateHighlight(highlight, nodes)
+    if (start < 0) return
+
+    const end = start + highlight.quote.length
+    let position = 0
+
+    for (const node of nodes) {
+      const value = node.nodeValue || ''
+      const nodeStart = position
+      const nodeEnd = position + value.length
+      position = nodeEnd
+
+      const overlapStart = Math.max(start, nodeStart)
+      const overlapEnd = Math.min(end, nodeEnd)
+      if (overlapStart >= overlapEnd || !node.parentNode) continue
+
+      const localStart = overlapStart - nodeStart
+      const localEnd = overlapEnd - nodeStart
+
+      let selected = node
+      if (localStart > 0) selected = selected.splitText(localStart)
+      if (localEnd - localStart < selected.length) {
+        selected.splitText(localEnd - localStart)
+      }
+
+      const mark = document.createElement('mark')
+      mark.dataset.clinicalCrumbsHighlight = highlight.id
+      mark.style.backgroundColor = highlight.color
+      mark.style.color = 'inherit'
+      mark.style.borderRadius = '2px'
+      mark.style.padding = '0'
+      selected.parentNode?.insertBefore(mark, selected)
+      mark.append(selected)
+    }
+  }
+
+  function renderHighlights(highlights) {
+    document.querySelectorAll('[data-clinical-crumbs-highlight]')
+      .forEach(mark => {
+        mark.replaceWith(document.createTextNode(mark.textContent || ''))
+      })
+
+    const ordered = [...highlights].sort(
+      (a, b) => a.startOffset - b.startOffset
+    )
+
+    for (const highlight of ordered) {
+      if (
+        highlight.resourceUuid !== resourceUuid ||
+        typeof highlight.id !== 'string' ||
+        typeof highlight.quote !== 'string' ||
+        !highlight.quote ||
+        typeof highlight.color !== 'string' ||
+        !/^#[0-9a-fA-F]{6}$/.test(highlight.color)
+      ) continue
+
+      applyHighlight(highlight)
+    }
+  }
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent) return
+
+    const message = event.data
+    if (
+      message?.type !== 'clinical-crumbs-highlights-list' ||
+      message.resourceUuid !== resourceUuid ||
+      !Array.isArray(message.highlights)
+    ) return
+
+    renderHighlights(message.highlights)
+  })
+
+  window.parent.postMessage({
+    type: 'clinical-crumbs-highlights-request',
+    resourceUuid,
+  }, '*')
+})()
+</script>`
+
+  const highlightInteractionScript = `
+<script>
+(() => {
+  const narrowViewport = window.matchMedia('(max-width: 760px)').matches
+  console.info('[CC highlight] Interaction script started', {
+    viewportWidth: window.innerWidth,
+    narrowViewport,
+  })
+  if (narrowViewport) return
+
+  let annotationsEnabled = false
+  let activeColor = '#F6D32D'
+  let removeToolbar = null
+
+  function collectTextNodes() {
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          const parent = node.parentElement
+          if (!parent || !node.nodeValue) return NodeFilter.FILTER_REJECT
+          if (parent.closest(
+            'script, style, noscript, textarea, input, select, option, ' +
+            '[data-clinical-crumbs-highlight-ui]'
+          )) return NodeFilter.FILTER_REJECT
+          return NodeFilter.FILTER_ACCEPT
+        },
+      }
+    )
+
+    const nodes = []
+    let node
+    while ((node = walker.nextNode())) nodes.push(node)
+    return nodes
+  }
+
+  function offsetForBoundary(container, offset, nodes) {
+    const boundary = document.createRange()
+    boundary.setStart(container, offset)
+    boundary.collapse(true)
+
+    let total = 0
+
+    for (const node of nodes) {
+      const length = (node.nodeValue || '').length
+      const startPosition = boundary.comparePoint(node, 0)
+      const endPosition = boundary.comparePoint(node, length)
+
+      // This text node begins at or after the selection boundary.
+      if (startPosition >= 0) return total
+
+      // This entire text node is before or ends at the boundary.
+      if (endPosition <= 0) {
+        total += length
+        continue
+      }
+
+      // The boundary falls inside this text node.
+      if (container === node) return total + offset
+
+      return total
+    }
+
+    return total
+  }
+
+  function closeRemoveToolbar() {
+    removeToolbar?.remove()
+    removeToolbar = null
+  }
+
+  function createRemoveButton(mark) {
+    closeRemoveToolbar()
+
+    removeToolbar = document.createElement('div')
+    removeToolbar.dataset.clinicalCrumbsHighlightUi = 'true'
+    removeToolbar.style.cssText =
+      'position:fixed;z-index:2147483647;padding:8px;background:#fff;' +
+      'border:1px solid #d5d9e0;border-radius:8px;' +
+      'box-shadow:0 4px 18px rgba(0,0,0,.18);'
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.textContent = 'Remove highlight'
+    button.style.cssText =
+      'border:1px solid #d5d9e0;border-radius:6px;background:#fff;' +
+      'color:#243B6B;padding:6px 9px;font:13px sans-serif;cursor:pointer;'
+
+    button.addEventListener('click', () => {
+      window.parent.postMessage({
+        type: 'clinical-crumbs-highlight-delete',
+        resourceUuid: ${JSON.stringify(resourceUuid)},
+        highlightId: mark.dataset.clinicalCrumbsHighlight,
+      }, '*')
+      closeRemoveToolbar()
+    })
+
+    removeToolbar.append(button)
+    document.body.append(removeToolbar)
+
+    const rect = mark.getBoundingClientRect()
+    removeToolbar.style.left =
+      Math.max(10, Math.min(rect.left, window.innerWidth - removeToolbar.offsetWidth - 10)) + 'px'
+    removeToolbar.style.top =
+      Math.max(10, Math.min(rect.bottom + 6, window.innerHeight - removeToolbar.offsetHeight - 10)) + 'px'
+  }
+
+  function handleSelection() {
+    const selection = window.getSelection()
+    console.info('[CC highlight] Selection handler ran', {
+      annotationsEnabled,
+      activeColor,
+      selectedText: selection?.toString(),
+      isCollapsed: selection?.isCollapsed,
+    })
+
+    if (!annotationsEnabled) return
+    if (!selection || selection.isCollapsed || !selection.toString()) return
+
+    const range = selection.getRangeAt(0)
+
+    if (
+      range.commonAncestorContainer.parentElement?.closest(
+        '[data-clinical-crumbs-highlight-ui]'
+      )
+    ) return
+
+    if (
+      Array.from(document.querySelectorAll('[data-clinical-crumbs-highlight]'))
+        .some(mark => range.intersectsNode(mark))
+    ) return
+
+    const nodes = collectTextNodes()
+    const text = nodes.map(node => node.nodeValue || '').join('')
+    const startOffset = offsetForBoundary(range.startContainer, range.startOffset, nodes)
+    const endOffset = offsetForBoundary(range.endContainer, range.endOffset, nodes)
+    const quote = text.slice(startOffset, endOffset)
+
+    if (!quote || endOffset <= startOffset || endOffset - startOffset !== quote.length) {
+      return
+    }
+
+    window.parent.postMessage({
+      type: 'clinical-crumbs-highlight-create',
+      resourceUuid: ${JSON.stringify(resourceUuid)},
+      highlight: {
+        quote,
+        prefix: text.slice(Math.max(0, startOffset - 100), startOffset),
+        suffix: text.slice(endOffset, endOffset + 100),
+        startOffset,
+        endOffset,
+        color: activeColor,
+      },
+    }, '*')
+
+    window.getSelection()?.removeAllRanges()
+  }
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent) return
+
+    const message = event.data
+    if (
+      message?.type !== 'clinical-crumbs-annotations-settings' ||
+      message.resourceUuid !== ${JSON.stringify(resourceUuid)}
+    ) return
+
+    annotationsEnabled = message.enabled === true
+    console.info('[CC highlight] Iframe received annotation settings', {
+      enabled: annotationsEnabled,
+      color: message.color,
+    })
+
+    if (
+      typeof message.color === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(message.color)
+    ) {
+      activeColor = message.color
+    }
+  })
+
+  let selectionTimer = null
+
+  function scheduleSelection() {
+    if (selectionTimer !== null) {
+      window.clearTimeout(selectionTimer)
+    }
+
+    selectionTimer = window.setTimeout(() => {
+      selectionTimer = null
+      handleSelection()
+    }, 100)
+  }
+
+  // Process the selection only after the user releases the pointer.
+  document.addEventListener('pointerup', scheduleSelection)
+  document.addEventListener('mouseup', scheduleSelection)
+
+  document.addEventListener('keyup', event => {
+    if (event.shiftKey || event.key.startsWith('Arrow')) {
+      scheduleSelection()
+    }
+  })
+
+  document.addEventListener('click', event => {
+    window.parent.postMessage({
+      type: 'clinical-crumbs-annotation-dismiss',
+      resourceUuid: ${JSON.stringify(resourceUuid)},
+    }, '*')
+
+    const mark = event.target instanceof Element
+      ? event.target.closest('[data-clinical-crumbs-highlight]')
+      : null
+
+    if (!mark || !mark.dataset.clinicalCrumbsHighlight) {
+      if (removeToolbar && !removeToolbar.contains(event.target)) {
+        closeRemoveToolbar()
+      }
+      return
+    }
+
+    createRemoveButton(mark)
+  })
+})()
+</script>`
+
+
   const keyboardNavigation = `
 <script>
 (() => {
@@ -742,7 +1267,7 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
 
   return html.replace(
     /<\/head>/i,
-    `${desktopStyles}${readingProgressScript}${readingPreferencesScript}${keyboardNavigation}</head>`,
+    `${desktopStyles}${readingProgressScript}${readingPreferencesScript}${highlightDisplayScript}${highlightInteractionScript}${keyboardNavigation}</head>`,
   )
 }
 
@@ -1039,7 +1564,8 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
     const adminNodeType =
       currentSelection.level === 'subjects' ? 'subject'
         : currentSelection.level === 'systems' ? 'system'
-          : currentSelection.level === 'topics' ? 'topic'
+          : currentSelection.level === 'topics' || currentSelection.level === 'resources'
+            ? 'topic'
             : null
 
     const adminActions = isAdminBuild
@@ -1131,24 +1657,33 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
           node => node.nodeType === 'system' && node.parentUuid === subjectUuid,
         )
       } else {
-        const systemUuid = currentSelection.system.uuid
+        const parentUuid = currentSelection.topicPath?.[
+          (currentSelection.topicPath?.length ?? 0) - 1
+        ]?.uuid ?? currentSelection.system.uuid
         visibleNodes = nodes.filter(
-          node => node.nodeType === 'topic' && node.parentUuid === systemUuid,
+          node => node.nodeType === 'topic' && node.parentUuid === parentUuid,
         )
       }
 
       visibleNodes.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
 
       let directSystemResources: LibraryResource[] = []
+      let directResourceHeading = 'Lessons in this system'
       if (currentSelection.level === 'topics') {
+        const resourceParentUuid = currentSelection.topicPath?.[
+          (currentSelection.topicPath?.length ?? 0) - 1
+        ]?.uuid ?? currentSelection.system.uuid
+        directResourceHeading = currentSelection.topicPath?.length
+          ? 'Learning resources'
+          : 'Lessons in this system'
         directSystemResources = resources
-          .filter(resource => resource.topicUuid === currentSelection.system.uuid)
+          .filter(resource => resource.topicUuid === resourceParentUuid)
           .sort((a, b) => a.title.localeCompare(b.title))
       }
 
       const resourceSection = directSystemResources.length
         ? `<section class="library-system-resources">
-            <h2>Lessons in this system</h2>
+            <h2>${directResourceHeading}</h2>
             <div class="library-resource-list">${directSystemResources.map(resource => `
               <div class="library-resource-entry">
                 <button class="library-resource-item" type="button" data-library-resource="${resource.uuid}">
@@ -1232,10 +1767,13 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
             const parentUuid =
               currentSelection.level === 'resources'
                 ? currentSelection.topic.uuid
-                : currentSelection.level === 'system-resources' ||
-                    currentSelection.level === 'topics'
+                : currentSelection.level === 'system-resources'
                   ? currentSelection.system.uuid
-                  : null
+                  : currentSelection.level === 'topics'
+                    ? currentSelection.topicPath?.[
+                        (currentSelection.topicPath?.length ?? 0) - 1
+                      ]?.uuid ?? currentSelection.system.uuid
+                    : null
 
             if (!parentUuid) {
               throw new Error('Open a topic or system before importing a resource.')
@@ -1381,14 +1919,42 @@ export async function openLibraryResource(
     if (subject) {
       selection = { level: 'system-resources', subject, system: parent }
     }
-  } else if (parent?.nodeType === 'topic' && parent.parentUuid) {
-    const system = await db.get('taxonomy_nodes', parent.parentUuid) as LibraryNode | undefined
+  } else if (parent?.nodeType === 'topic') {
+    const topicPath: LibraryNode[] = []
+    let ancestor: LibraryNode | undefined = parent
+    let system: LibraryNode | undefined
+    const visited = new Set<string>()
+
+    while (ancestor) {
+      if (visited.has(ancestor.uuid)) {
+        throw new Error('A circular taxonomy relationship was detected.')
+      }
+      visited.add(ancestor.uuid)
+
+      if (ancestor.nodeType === 'topic') {
+        topicPath.unshift(ancestor)
+      } else if (ancestor.nodeType === 'system') {
+        system = ancestor
+        break
+      }
+
+      ancestor = ancestor.parentUuid
+        ? await db.get('taxonomy_nodes', ancestor.parentUuid) as LibraryNode | undefined
+        : undefined
+    }
+
     const subject = system?.parentUuid
       ? await db.get('taxonomy_nodes', system.parentUuid) as LibraryNode | undefined
       : undefined
 
     if (system && subject) {
-      selection = { level: 'resources', subject, system, topic: parent }
+      selection = {
+        level: 'resources',
+        subject,
+        system,
+        topic: parent,
+        topicPath,
+      }
     }
   }
 
@@ -1398,6 +1964,8 @@ export async function openLibraryResource(
   const viewer = document.createElement('section')
   viewer.className = 'library-viewer'
   const bookmarked = await isBookmarked(resource.uuid)
+  let annotationsEnabled = false
+  let activeAnnotationColor = '#F6D32D'
   viewer.innerHTML = `
     <div class="library-viewer-header">
       <button type="button" class="library-back-button" data-library-viewer-back>← Back to ${selection.level === 'system-resources' ? 'system' : 'topic'}</button>
@@ -1414,6 +1982,45 @@ export async function openLibraryResource(
           <button type="button" data-lesson-zoom-reset>Reset</button>
         </div>
         <div class="library-reader-action-group" aria-label="Lesson actions">
+          <div class="library-annotation-control" data-annotation-control>
+            <button type="button" class="library-annotation-button" data-annotation-toggle aria-expanded="false" aria-label="Annotations" title="Annotations">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m4 16.5 9.9-9.9 3.5 3.5-9.9 9.9H4v-3.5ZM12.5 8l3.5 3.5M14 6.5l2-2a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2l-2 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="library-annotation-color" data-annotation-current-color></span>
+            </button>
+            <div class="library-annotation-panel" data-annotation-panel hidden>
+              <div class="library-annotation-panel-header">
+    <div class="library-annotation-panel-heading">Highlight colour</div>
+    <div class="library-annotation-history">
+      <button type="button" class="library-annotation-history-button" data-annotation-undo aria-label="Undo highlight" title="Undo" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-2" /></svg>
+      </button>
+      <button type="button" class="library-annotation-history-button" data-annotation-redo aria-label="Redo highlight" title="Redo" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h2" /></svg>
+      </button>
+    </div>
+  </div>
+              <div class="library-annotation-quick-colors">
+                <button type="button" data-annotation-color="#F6D32D" aria-label="Yellow" title="Yellow" style="--swatch:#F6D32D"></button>
+                <button type="button" data-annotation-color="#33D17A" aria-label="Green" title="Green" style="--swatch:#33D17A"></button>
+                <button type="button" data-annotation-color="#62A0EA" aria-label="Blue" title="Blue" style="--swatch:#62A0EA"></button>
+                <button type="button" data-annotation-color="#FFA348" aria-label="Orange" title="Orange" style="--swatch:#FFA348"></button>
+                <button type="button" data-annotation-color="#B5835A" aria-label="Brown" title="Brown" style="--swatch:#B5835A"></button>
+                <button type="button" data-annotation-color="#C061CB" aria-label="Purple" title="Purple" style="--swatch:#C061CB"></button>
+              </div>
+              <button type="button" class="library-annotation-custom-toggle library-annotation-custom-icon" data-annotation-custom-toggle aria-expanded="false" aria-label="More colours" title="More colours">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M12 3a9 9 0 1 0 0 18h1.2a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1.1-2.6H18a3 3 0 0 0 3-3c0-5-4-9-9-9Z" />
+                  <circle cx="7.5" cy="10" r="1" />
+                  <circle cx="10" cy="6.8" r="1" />
+                  <circle cx="14.5" cy="7.5" r="1" />
+                  <circle cx="17" cy="11" r="1" />
+                </svg>
+              </button>
+              <div class="library-annotation-custom-grid" data-annotation-custom-grid hidden></div>
+                        </div>
+          </div>
           <button type="button" class="library-bookmark-button" data-library-bookmark aria-pressed="${bookmarked}" aria-label="${bookmarked ? 'Remove bookmark' : 'Bookmark lesson'}" title="${bookmarked ? 'Remove bookmark' : 'Bookmark lesson'}">
             <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M6 3.75h12v17l-6-4-6 4v-17z"
@@ -1497,7 +2104,213 @@ export async function openLibraryResource(
 
   const content = viewer.querySelector<HTMLElement>('.library-viewer-content')!
 
-  if (resource.format === 'pdf' && resource.content instanceof Blob) {
+  if (resource.format === 'htmlLesson') {
+    const annotationControl = viewer.querySelector<HTMLElement>('[data-annotation-control]')
+    const annotationToggle = viewer.querySelector<HTMLButtonElement>('[data-annotation-toggle]')
+    const annotationPanel = viewer.querySelector<HTMLElement>('[data-annotation-panel]')
+    const customToggle = viewer.querySelector<HTMLButtonElement>('[data-annotation-custom-toggle]')
+    const customGrid = viewer.querySelector<HTMLElement>('[data-annotation-custom-grid]')
+    const undoButton = viewer.querySelector<HTMLButtonElement>('[data-annotation-undo]')
+    const currentColor = viewer.querySelector<HTMLElement>('[data-annotation-current-color]')
+
+    const colorFamilies = [
+      ['Blue', '#99C1F1', '#62A0EA'],
+      ['Green', '#8FF0A4', '#57E389'],
+      ['Yellow', '#F9F06B', '#F8E45C'],
+      ['Orange', '#FFBE6F', '#FFA348'],
+      ['Purple', '#DC8ADD', '#C061CB'],
+      ['Brown', '#CDAB8F', '#B5835A'],
+    ]
+
+    const sendAnnotationSettings = () => {
+      activeLibraryLessonFrame?.contentWindow?.postMessage({
+        type: 'clinical-crumbs-annotations-settings',
+        resourceUuid: resource.uuid,
+        enabled: annotationsEnabled,
+        color: activeAnnotationColor,
+      }, '*')
+    }
+
+    const updateAnnotationUi = () => {
+      if (currentColor) currentColor.style.backgroundColor = activeAnnotationColor
+      annotationToggle?.setAttribute('aria-pressed', String(annotationsEnabled))
+      annotationToggle?.classList.toggle('is-active', annotationsEnabled)
+      viewer.querySelectorAll<HTMLButtonElement>('[data-annotation-color]').forEach(button => {
+        const selected = button.dataset.annotationColor?.toUpperCase() === activeAnnotationColor.toUpperCase()
+        button.classList.toggle('is-selected', selected)
+        button.setAttribute('aria-pressed', String(selected))
+      })
+
+      customGrid?.querySelectorAll<HTMLButtonElement>('[data-annotation-color]').forEach(button => {
+        const selected = button.dataset.annotationColor?.toUpperCase() === activeAnnotationColor.toUpperCase()
+        button.classList.toggle('is-selected', selected)
+        button.setAttribute('aria-pressed', String(selected))
+      })
+    }
+
+    const chooseAnnotationColor = (color: string) => {
+      activeAnnotationColor = color
+      annotationsEnabled = true
+      updateAnnotationUi()
+      if (annotationPanel) annotationPanel.hidden = true
+      annotationToggle?.setAttribute('aria-expanded', 'false')
+      sendAnnotationSettings()
+    }
+
+    for (const family of colorFamilies) {
+      const column = document.createElement('div')
+      column.className = 'library-annotation-color-family'
+
+
+      for (const color of family.slice(1, 3)) {
+        const swatch = document.createElement('button')
+        swatch.type = 'button'
+        swatch.dataset.annotationColor = color
+        swatch.title = family[0] + ' ' + color
+        swatch.setAttribute('aria-label', family[0] + ' ' + color)
+        swatch.style.setProperty('--swatch', color)
+        column.append(swatch)
+      }
+
+      customGrid?.append(column)
+    }
+
+    viewer.querySelectorAll<HTMLButtonElement>('[data-annotation-color]').forEach(button => {
+      button.addEventListener('click', () => {
+        const color = button.dataset.annotationColor
+        if (color && /^#[0-9a-fA-F]{6}$/.test(color)) {
+          chooseAnnotationColor(color)
+        }
+      })
+    })
+
+    annotationToggle?.addEventListener('click', () => {
+      if (!annotationPanel) return
+      annotationPanel.hidden = !annotationPanel.hidden
+      annotationToggle.setAttribute('aria-expanded', String(!annotationPanel.hidden))
+    })
+
+    customToggle?.addEventListener('click', () => {
+      if (!customGrid) return
+      customGrid.hidden = !customGrid.hidden
+      customToggle.setAttribute('aria-expanded', String(!customGrid.hidden))
+    })
+
+    const redoButton = viewer.querySelector<HTMLButtonElement>('[data-annotation-redo]')
+
+    const refreshHighlightHistory = async (frame: HTMLIFrameElement) => {
+      const highlights = await getHighlights(resource.uuid)
+
+      if (
+        activeLibraryLessonFrame !== frame ||
+        frame.dataset.resourceUuid !== resource.uuid
+      ) return
+
+      frame.contentWindow?.postMessage({
+        type: 'clinical-crumbs-highlights-list',
+        resourceUuid: resource.uuid,
+        highlights,
+      }, '*')
+
+      if (undoButton) undoButton.disabled = highlights.length === 0
+      if (redoButton) {
+        redoButton.disabled = (redoHighlightStacks.get(resource.uuid)?.length ?? 0) === 0
+      }
+    }
+
+    undoButton?.addEventListener('click', async () => {
+      const frame = activeLibraryLessonFrame
+      if (!frame || frame.dataset.resourceUuid !== resource.uuid) return
+
+      undoButton.disabled = true
+      if (redoButton) redoButton.disabled = true
+
+      try {
+        const highlights = await getHighlights(resource.uuid)
+        const latest = highlights.reduce<LessonHighlight | null>(
+          (current, item) =>
+            !current || item.createdAt > current.createdAt ? item : current,
+          null,
+        )
+
+        if (!latest) return
+
+        await deleteHighlight(latest.id)
+
+        const stack = redoHighlightStacks.get(resource.uuid) ?? []
+        stack.push(latest)
+        redoHighlightStacks.set(resource.uuid, stack)
+
+        await refreshHighlightHistory(frame)
+      } catch (error) {
+        console.error('Unable to undo the last highlight:', error)
+      } finally {
+        if (activeLibraryLessonFrame === frame) {
+          const remaining = await getHighlights(resource.uuid)
+          undoButton.disabled = remaining.length === 0
+          if (redoButton) {
+            redoButton.disabled = (redoHighlightStacks.get(resource.uuid)?.length ?? 0) === 0
+          }
+        }
+      }
+    })
+
+    redoButton?.addEventListener('click', async () => {
+      const frame = activeLibraryLessonFrame
+      if (!frame || frame.dataset.resourceUuid !== resource.uuid) return
+
+      redoButton.disabled = true
+      if (undoButton) undoButton.disabled = true
+
+      const stack = redoHighlightStacks.get(resource.uuid) ?? []
+      const highlight = stack.pop()
+
+      if (!highlight) {
+        redoHighlightStacks.delete(resource.uuid)
+        redoButton.disabled = true
+        return
+      }
+
+      try {
+        await saveHighlight(highlight)
+
+        if (stack.length > 0) {
+          redoHighlightStacks.set(resource.uuid, stack)
+        } else {
+          redoHighlightStacks.delete(resource.uuid)
+        }
+
+        await refreshHighlightHistory(frame)
+      } catch (error) {
+        stack.push(highlight)
+        redoHighlightStacks.set(resource.uuid, stack)
+        console.error('Unable to redo the last highlight:', error)
+      } finally {
+        if (activeLibraryLessonFrame === frame) {
+          const remaining = await getHighlights(resource.uuid)
+          if (undoButton) undoButton.disabled = remaining.length === 0
+          redoButton.disabled = (redoHighlightStacks.get(resource.uuid)?.length ?? 0) === 0
+        }
+      }
+    })
+
+    document.addEventListener('click', event => {
+      if (
+        annotationControl &&
+        event.target instanceof Node &&
+        !annotationControl.contains(event.target) &&
+        annotationPanel &&
+        !annotationPanel.hidden
+      ) {
+        annotationPanel.hidden = true
+        annotationToggle?.setAttribute('aria-expanded', 'false')
+      }
+    })
+
+    updateAnnotationUi()
+  }
+
+  if (resource.format === 'pdf'  && resource.content instanceof Blob) {
     await renderPdfDocument(content, resource.content, resource.uuid)
   } else if (resource.format === 'htmlLesson' && typeof resource.content === 'string') {
     const frame = document.createElement('iframe')
@@ -1597,6 +2410,12 @@ export async function openLibraryResource(
       frame.contentWindow?.postMessage({
         type: 'clinical-crumbs-reading-restore',
         scrollTop: savedScrollTop,
+      }, '*')
+      frame.contentWindow?.postMessage({
+        type: 'clinical-crumbs-annotations-settings',
+        resourceUuid: resource.uuid,
+        enabled: annotationsEnabled,
+        color: activeAnnotationColor,
       }, '*')
     }, { once: true })
 
@@ -1932,7 +2751,8 @@ export async function handleLibraryClick(
     const expectedType =
       selection.level === 'subjects' ? 'subject'
         : selection.level === 'systems' ? 'system'
-          : selection.level === 'topics' ? 'topic'
+          : selection.level === 'topics' || selection.level === 'resources'
+            ? 'topic'
             : null
 
     if (!expectedType || nodeType !== expectedType) return true
@@ -1952,7 +2772,11 @@ export async function handleLibraryClick(
       if (nodeType === 'system' && selection.level === 'systems') {
         parentUuid = selection.subject.uuid
       } else if (nodeType === 'topic' && selection.level === 'topics') {
-        parentUuid = selection.system.uuid
+        parentUuid = selection.topicPath?.[
+          (selection.topicPath?.length ?? 0) - 1
+        ]?.uuid ?? selection.system.uuid
+      } else if (nodeType === 'topic' && selection.level === 'resources') {
+        parentUuid = selection.topic.uuid
       }
 
       const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
@@ -2055,6 +2879,15 @@ export async function handleLibraryClick(
         },
       })
 
+      if (nodeType === 'topic' && selection.level === 'resources') {
+        selection = {
+          level: 'topics',
+          subject: selection.subject,
+          system: selection.system,
+          topicPath: selection.topicPath,
+        }
+      }
+
       await renderLibraryPage(container)
     } catch (error) {
       window.alert(
@@ -2097,13 +2930,47 @@ export async function handleLibraryClick(
     } else if (node.nodeType === 'system') {
       const subject = await db.get('taxonomy_nodes', node.parentUuid!) as LibraryNode | undefined
       if (subject) selection = { level: 'topics', subject, system: node }
-    } else {
-      const system = await db.get('taxonomy_nodes', node.parentUuid!) as LibraryNode | undefined
+    } else if (node.nodeType === 'topic') {
+      const currentPath = selection.level === 'topics'
+        ? selection.topicPath ?? []
+        : []
+      const topicPath = [...currentPath, node]
+      const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
+      const hasChildren = allNodes.some(
+        child => child.nodeType === 'topic' && child.parentUuid === node.uuid,
+      )
+
+      let ancestor = node
+      let system: LibraryNode | undefined
+      const visited = new Set<string>()
+
+      while (ancestor.parentUuid) {
+        if (visited.has(ancestor.uuid)) {
+          throw new Error('A circular taxonomy relationship was detected.')
+        }
+        visited.add(ancestor.uuid)
+
+        const parent = await db.get(
+          'taxonomy_nodes',
+          ancestor.parentUuid,
+        ) as LibraryNode | undefined
+
+        if (!parent) break
+        if (parent.nodeType === 'system') {
+          system = parent
+          break
+        }
+        ancestor = parent
+      }
+
       const subject = system?.parentUuid
         ? await db.get('taxonomy_nodes', system.parentUuid) as LibraryNode | undefined
         : undefined
+
       if (subject && system) {
-        selection = { level: 'resources', subject, system, topic: node }
+        selection = hasChildren
+          ? { level: 'topics', subject, system, topicPath }
+          : { level: 'resources', subject, system, topic: node, topicPath }
       }
     }
 
@@ -2133,6 +3000,14 @@ export async function goBackInLibrary(container: HTMLElement): Promise<boolean> 
 
   switch (selection.level) {
     case 'resources':
+      selection = {
+        level: 'topics',
+        subject: selection.subject,
+        system: selection.system,
+        topicPath: selection.topicPath?.slice(0, -1) ?? [],
+      }
+      break
+
     case 'system-resources':
       selection = {
         level: 'topics',
@@ -2142,9 +3017,18 @@ export async function goBackInLibrary(container: HTMLElement): Promise<boolean> 
       break
 
     case 'topics':
-      selection = {
-        level: 'systems',
-        subject: selection.subject,
+      if (selection.topicPath?.length) {
+        selection = {
+          level: 'topics',
+          subject: selection.subject,
+          system: selection.system,
+          topicPath: selection.topicPath.slice(0, -1),
+        }
+      } else {
+        selection = {
+          level: 'systems',
+          subject: selection.subject,
+        }
       }
       break
 

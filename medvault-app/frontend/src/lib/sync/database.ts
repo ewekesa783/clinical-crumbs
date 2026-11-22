@@ -1,6 +1,6 @@
 import { openDB } from 'idb'
 
-export const databasePromise = openDB('clinical-crumbs-web', 9, {
+export const databasePromise = openDB('clinical-crumbs-web', 10, {
   upgrade(database) {
     if (!database.objectStoreNames.contains('device_identity')) {
       database.createObjectStore('device_identity')
@@ -30,6 +30,14 @@ export const databasePromise = openDB('clinical-crumbs-web', 9, {
 
     if (!database.objectStoreNames.contains('learning_resources')) {
       database.createObjectStore('learning_resources', { keyPath: 'uuid' })
+    }
+
+    if (!database.objectStoreNames.contains('highlights')) {
+      const highlights = database.createObjectStore('highlights', {
+        keyPath: 'id',
+      })
+
+      highlights.createIndex('by_resource', 'resourceUuid')
     }
 
     if (!database.objectStoreNames.contains('library_meta')) {

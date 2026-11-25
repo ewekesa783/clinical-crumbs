@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "node scripts/generate-published-taxonomy.mjs && tsc && vite build",
     "preview": "vite preview",
-    "build:admin": "node scripts/generate-published-taxonomy.mjs && tsc && VITE_ADMIN_MODE=true vite build --outDir dist-admin"
+    "build:admin": "node scripts/generate-published-taxonomy.mjs && tsc && VITE_ADMIN_MODE=true vite build --outDir dist-admin",
+    "cap:sync:android": "npx cap sync android && rm -rf android/app/src/main/assets/public",
+    "android:build": "npm run build && rm -rf android/app/src/user/assets/public && cp -r dist android/app/src/user/assets/public && npm run build:admin && rm -rf android/app/src/admin/assets/public && cp -r dist-admin android/app/src/admin/assets/public && npm run cap:sync:android && cd android && ./gradlew clean assembleUserRelease assembleAdminRelease"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.0",

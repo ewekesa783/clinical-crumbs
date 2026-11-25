@@ -612,7 +612,7 @@ export class QuestionBankReader {
         )}`,
         '*',
       )
-    }, { once: true })
+    })
 
     const trackingScript = `
       <script>

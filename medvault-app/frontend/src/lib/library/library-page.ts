@@ -65,6 +65,20 @@ export function updateActiveLessonReadingPreferences(preferences: ReadingPrefere
   }, '*')
 }
 
+window.addEventListener('clinical-crumbs-restore-reading-progress', async () => {
+  if (!activeLibraryLessonFrame) return
+  const uuid = activeLibraryLessonFrame.dataset.resourceUuid
+  if (!uuid) return
+  
+  const fresh = await getReadingProgress(uuid)
+  const scrollTop = fresh?.kind === 'htmlLesson' ? Math.max(0, fresh.scrollTop) : 0
+  
+  activeLibraryLessonFrame.contentWindow?.postMessage({
+    type: 'clinical-crumbs-reading-restore',
+    scrollTop,
+  }, '*')
+})
+
 window.addEventListener('clinical-crumbs-flush-reading-progress', () => {
   activePdfProgressFlush?.()
   activeLibraryLessonFrame?.contentWindow?.postMessage({
@@ -703,6 +717,7 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
   window.addEventListener('message', event => {
     if (event.data?.type === 'clinical-crumbs-reading-flush') {
       flushProgress()
+      window.parent.postMessage({ type: 'clinical-crumbs-reading-flushed' }, '*')
     }
   })
 
@@ -722,6 +737,9 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
           /auto|scroll/.test(style.overflowY)
       })
 
+    candidates.sort((a, b) => b.scrollHeight - a.scrollHeight)
+
+
     if (candidates.length > 0) {
       candidates[0].scrollTop = scrollTop
     }
@@ -737,6 +755,10 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
     requestAnimationFrame(() => restoreProgress(scrollTop))
     setTimeout(() => restoreProgress(scrollTop), 150)
     setTimeout(() => restoreProgress(scrollTop), 500)
+
+    setTimeout(() => restoreProgress(scrollTop), 1500)
+
+    setTimeout(() => restoreProgress(scrollTop), 3000)
   })
 })()
 </script>`
@@ -2404,20 +2426,36 @@ export async function openLibraryResource(
       }
     })
 
-    frame.addEventListener('load', () => {
+    frame.addEventListener('load', async () => {
+      if (activeLibraryLessonFrame !== frame) return
       frame.focus()
       applyLessonZoom(lessonZoom)
       frame.contentWindow?.postMessage({
         type: 'clinical-crumbs-reading-restore',
         scrollTop: savedScrollTop,
       }, '*')
+      try {
+        const fresh = await getReadingProgress(resource.uuid)
+        if (activeLibraryLessonFrame !== frame) return
+        const freshScroll = fresh?.kind === 'htmlLesson'
+          ? Math.max(0, fresh.scrollTop)
+          : 0
+        if (freshScroll !== savedScrollTop) {
+          frame.contentWindow?.postMessage({
+            type: 'clinical-crumbs-reading-restore',
+            scrollTop: freshScroll,
+          }, '*')
+        }
+      } catch {
+        // Best-effort; the stale restore above already ran.
+      }
       frame.contentWindow?.postMessage({
         type: 'clinical-crumbs-annotations-settings',
         resourceUuid: resource.uuid,
         enabled: annotationsEnabled,
         color: activeAnnotationColor,
       }, '*')
-    }, { once: true })
+    })
 
     frame.srcdoc = prepareDesktopLesson(resource.content, resource.uuid, getReadingPreferences())
     content.append(frame)

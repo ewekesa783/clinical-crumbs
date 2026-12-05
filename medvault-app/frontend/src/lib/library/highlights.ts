@@ -1,4 +1,8 @@
 import { databasePromise } from '../sync/database'
+import {
+  enqueueHighlight,
+  enqueueHighlightDeletion,
+} from '../sync/highlight-sync'
 
 export interface LessonHighlight {
   id: string
@@ -32,6 +36,7 @@ export async function saveHighlight(
 ): Promise<void> {
   const db = await databasePromise
   await db.put('highlights', highlight)
+  void enqueueHighlight(highlight)
 }
 
 export async function deleteHighlight(
@@ -39,4 +44,5 @@ export async function deleteHighlight(
 ): Promise<void> {
   const db = await databasePromise
   await db.delete('highlights', highlightId)
+  void enqueueHighlightDeletion(highlightId)
 }

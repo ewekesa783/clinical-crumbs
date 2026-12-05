@@ -29,6 +29,43 @@ const mime = (path: string): string => ({
   mp4: 'video/mp4', pdf: 'application/pdf',
 }[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'application/octet-stream')
 
+const ZOOM_STORAGE_KEY = 'clinical-crumbs:question-bank-zoom'
+const ZOOM_MIN = 50
+const ZOOM_MAX = 200
+const ZOOM_STEP = 10
+
+const clampZoom = (value: number): number =>
+  Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value)))
+
+// Phones start a little larger; everything else starts at 100%.
+const defaultZoom = (): number => {
+  const isPhone =
+    document.documentElement.classList.contains('is-android-app') ||
+    window.matchMedia('(max-width: 720px)').matches
+  return isPhone ? 115 : 100
+}
+
+const loadZoom = (): number => {
+  try {
+    const raw = localStorage.getItem(ZOOM_STORAGE_KEY)
+    if (raw !== null) {
+      const saved = Number(raw)
+      if (Number.isFinite(saved)) return clampZoom(saved)
+    }
+  } catch {
+    // Storage can be unavailable; fall back to the default.
+  }
+  return defaultZoom()
+}
+
+const saveZoom = (value: number): void => {
+  try {
+    localStorage.setItem(ZOOM_STORAGE_KEY, String(value))
+  } catch {
+    // Zoom still works for this session if storage is unavailable.
+  }
+}
+
 export class QuestionBankReader {
   private session: QuestionBankSession | null = null
   private pageIndex = 0
@@ -49,6 +86,7 @@ export class QuestionBankReader {
     reject: (error: Error) => void
   }>()
   private openGeneration = 0
+  private zoomLevel = 100
 
   private readonly container: HTMLElement
   private readonly onBack: () => void
@@ -69,6 +107,7 @@ export class QuestionBankReader {
 
     this.destroy(false)
     const generation = ++this.openGeneration
+    this.zoomLevel = loadZoom()
     this.container.innerHTML = '<p class="question-bank-loading">Opening session…</p>'
 
     try {
@@ -227,12 +266,14 @@ export class QuestionBankReader {
   private renderStructured(lesson: Record<string, unknown>): void {
     const pages = lesson.pages as Array<Record<string, unknown>>
     this.pageIndex = Math.min(this.pageIndex, pages.length - 1)
+    const zoomControls = this.zoomControlsMarkup()
 
     this.container.innerHTML = `
       <section class="question-bank-reader">
         <header class="question-bank-reader-header">
           <button class="secondary-button" type="button" data-reader-back>← Question Bank</button>
           <div><p class="eyebrow">QUESTION BANK</p><h1>${esc(text(lesson.title))}</h1></div>
+          ${zoomControls}
           <span data-reader-count></span>
         </header>
         <div class="question-bank-reader-progress"><span data-reader-progress></span></div>
@@ -250,6 +291,7 @@ export class QuestionBankReader {
       ?.addEventListener('click', () => this.goTo(this.pageIndex - 1, pages))
     this.container.querySelector('[data-next]')
       ?.addEventListener('click', () => this.goTo(this.pageIndex + 1, pages))
+    this.wireZoomControls()
 
     const readerPage = this.container.querySelector<HTMLElement>('[data-reader-page]')
     readerPage?.addEventListener('scroll', () => {
@@ -288,6 +330,79 @@ export class QuestionBankReader {
       })
 
     this.renderPage(pages)
+  }
+
+  // Same markup and classes as the library's lesson zoom, so it looks identical.
+  private zoomControlsMarkup(): string {
+    return `<div class="library-lesson-zoom" role="group" aria-label="Question Bank zoom controls">
+        <button type="button" data-qb-zoom-out aria-label="Zoom out">−</button>
+        <label class="library-lesson-zoom-input">
+          <input type="number" data-qb-zoom-value min="${ZOOM_MIN}" max="${ZOOM_MAX}" step="1" value="${this.zoomLevel}" aria-label="Zoom percentage">
+          <span aria-hidden="true">%</span>
+        </label>
+        <button type="button" data-qb-zoom-in aria-label="Zoom in">+</button>
+        <button type="button" data-qb-zoom-reset>Reset</button>
+      </div>`
+  }
+
+  private wireZoomControls(): void {
+    const input = this.container.querySelector<HTMLInputElement>('[data-qb-zoom-value]')
+
+    this.container.querySelector('[data-qb-zoom-out]')
+      ?.addEventListener('click', () => this.setZoom(this.zoomLevel - ZOOM_STEP))
+    this.container.querySelector('[data-qb-zoom-in]')
+      ?.addEventListener('click', () => this.setZoom(this.zoomLevel + ZOOM_STEP))
+    this.container.querySelector('[data-qb-zoom-reset]')
+      ?.addEventListener('click', () => this.setZoom(defaultZoom()))
+
+    const commit = (): void => {
+      if (!input) return
+      const value = Number(input.value)
+      if (input.value.trim() !== '' && Number.isFinite(value)) {
+        this.setZoom(value)
+      } else {
+        input.value = String(this.zoomLevel)
+      }
+    }
+
+    input?.addEventListener('change', commit)
+    input?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        commit()
+        input.blur()
+      } else if (event.key === 'Escape') {
+        input.value = String(this.zoomLevel)
+        input.blur()
+      }
+    })
+  }
+
+  private setZoom(value: number): void {
+    this.zoomLevel = clampZoom(value)
+    saveZoom(this.zoomLevel)
+    this.applyZoom()
+  }
+
+  private applyZoom(): void {
+    const scale = String(this.zoomLevel / 100)
+
+    // Structured lessons: scale the eyebrow, heading and body together.
+    this.container
+      .querySelectorAll<HTMLElement>('[data-reader-page] > *')
+      .forEach((element) => { element.style.zoom = scale })
+
+    // HTML question papers: ask the paper to scale itself.
+    this.container
+      .querySelector<HTMLIFrameElement>('.question-bank-html-frame')
+      ?.contentWindow?.postMessage(`CC_ZOOM:${this.zoomLevel}`, '*')
+
+    const input = this.container.querySelector<HTMLInputElement>('[data-qb-zoom-value]')
+    if (input && document.activeElement !== input) input.value = String(this.zoomLevel)
+
+    const decrease = this.container.querySelector<HTMLButtonElement>('[data-qb-zoom-out]')
+    const increase = this.container.querySelector<HTMLButtonElement>('[data-qb-zoom-in]')
+    if (decrease) decrease.disabled = this.zoomLevel <= ZOOM_MIN
+    if (increase) increase.disabled = this.zoomLevel >= ZOOM_MAX
   }
 
   private goTo(index: number, pages: Array<Record<string, unknown>>): void {
@@ -441,6 +556,7 @@ export class QuestionBankReader {
 
     target.innerHTML = `<p class="eyebrow">${esc(type.toUpperCase())}</p>
       <h2>${esc(title)}</h2><div class="question-bank-lesson-body">${body}</div>`
+    this.applyZoom()
     target.scrollTop = this.offsets[String(this.pageIndex)] ?? 0
 
     const count = this.container.querySelector('[data-reader-count]')
@@ -455,6 +571,45 @@ export class QuestionBankReader {
     if (previous) previous.disabled = this.pageIndex === 0
     if (next) next.disabled = this.pageIndex === pages.length - 1
     this.saveProgress()
+  }
+
+  // Wires the one-line bar of an HTML paper: its Reset button and the title reveal.
+  private wirePaperBar(iframe: HTMLIFrameElement): void {
+    const titleBox = this.container.querySelector('[data-paperbar-title]')
+    // If the paper never sends its own title, fall back to the session title.
+    window.setTimeout(() => titleBox?.classList.remove('is-pending'), 1500)
+
+    this.container.querySelector('[data-paperbar-reset]')
+      ?.addEventListener('click', () => {
+        if (!window.confirm('Clear all answers and start again?')) return
+        iframe.contentWindow?.postMessage('CC_DO_RESET', '*')
+      })
+  }
+
+  // Shows the paper's own title, sub-line and score in the reader bar.
+  private applyPaperBar(raw: string): void {
+    let value: { title?: unknown; sub?: unknown; score?: unknown; showHud?: unknown }
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!value || typeof value !== 'object') return
+
+    const heading = this.container.querySelector<HTMLElement>('[data-paperbar-heading]')
+    const sub = this.container.querySelector<HTMLElement>('[data-paperbar-sub]')
+    const score = this.container.querySelector<HTMLElement>('[data-paperbar-score]')
+    const hud = this.container.querySelector<HTMLElement>('[data-paperbar-hud]')
+    const titleBox = this.container.querySelector<HTMLElement>('[data-paperbar-title]')
+
+    if (heading && typeof value.title === 'string' && value.title.trim()) {
+      heading.textContent = value.title.trim()
+      heading.title = value.title.trim()
+    }
+    if (sub) sub.textContent = typeof value.sub === 'string' ? value.sub.trim() : ''
+    if (score) score.textContent = typeof value.score === 'string' ? value.score.trim() : ''
+    if (hud) hud.hidden = value.showHud !== true
+    titleBox?.classList.remove('is-pending')
   }
 
   private renderHtml(
@@ -493,9 +648,17 @@ export class QuestionBankReader {
     )
 
     this.container.innerHTML = `<section class="question-bank-reader question-bank-html-reader">
-      <header class="question-bank-reader-header">
-        <button class="secondary-button" type="button" data-reader-back>← Question Bank</button>
-        <div><p class="eyebrow">QUESTION BANK</p><h1>${esc(this.session?.title)}</h1></div>
+      <header class="question-bank-reader-header question-bank-paperbar">
+        <button class="secondary-button" type="button" data-reader-back aria-label="Back to Question Bank" title="Back to Question Bank">←<span class="question-bank-paperbar-back-text"> Question Bank</span></button>
+        <div class="question-bank-paperbar-title is-pending" data-paperbar-title>
+          <h1 data-paperbar-heading>${esc(this.session?.title)}</h1>
+          <span class="question-bank-paperbar-sub" data-paperbar-sub></span>
+        </div>
+        <div class="question-bank-paperbar-hud" data-paperbar-hud hidden>
+          <span class="question-bank-paperbar-score" data-paperbar-score></span>
+          <button class="secondary-button" type="button" data-paperbar-reset>Reset quiz</button>
+        </div>
+        ${this.zoomControlsMarkup()}
       </header>
       <iframe class="question-bank-html-frame" title="${esc(this.session?.title)}"
         sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"></iframe>
@@ -504,8 +667,12 @@ export class QuestionBankReader {
     this.container.querySelector('[data-reader-back]')
       ?.addEventListener('click', () => { void this.goBack() })
 
+    this.wireZoomControls()
+
     const iframe = this.container.querySelector<HTMLIFrameElement>('iframe')
     if (!iframe) return
+
+    this.wirePaperBar(iframe)
 
     const sessionUuid = this.session?.uuid
     const readerGeneration = this.openGeneration
@@ -533,6 +700,11 @@ export class QuestionBankReader {
             ),
           )
         }
+        return
+      }
+
+      if (event.data.startsWith('CC_BAR:')) {
+        this.applyPaperBar(event.data.slice('CC_BAR:'.length))
         return
       }
 
@@ -585,9 +757,11 @@ export class QuestionBankReader {
             typeof value.started !== 'boolean'
           ) return
 
-          const answers: Record<string, number> = {}
+          const answers: Record<string, number | string> = {}
           for (const [question, answer] of Object.entries(value.answers)) {
-            if (Number.isInteger(answer) && answer >= 0) {
+            if (typeof answer === 'number' && Number.isInteger(answer) && answer >= 0) {
+              answers[question] = answer
+            } else if (typeof answer === 'string') {
               answers[question] = answer
             }
           }
@@ -605,6 +779,7 @@ export class QuestionBankReader {
     }
     window.addEventListener('message', this.messageHandler)
     iframe.addEventListener('load', () => {
+      iframe.contentWindow?.postMessage(`CC_ZOOM:${this.zoomLevel}`, '*')
       iframe.contentWindow?.postMessage(`CC_RESTORE:${this.offsets.html ?? 0}`, '*')
       iframe.contentWindow?.postMessage(
         `CC_RESTORE_STATE:${JSON.stringify(
@@ -622,27 +797,167 @@ export class QuestionBankReader {
           let savedQuizState = null
           let hasStoredSnapshot = false
           let started = false
-          let resetConfirmationAccepted = false
+            let resetConfirmationAccepted = false
+
+          const hasPaperState = () => {
+            try { return typeof state === 'object' && state !== null && !Array.isArray(state) }
+            catch { return false }
+          }
+          const safeRender = () => { try { if (typeof render === 'function') render() } catch {} }
+
+          const readAnswersFromDom = () => {
+            const out = {}
+            try {
+              document.querySelectorAll('input[type="text"], input[type="search"], input[type="number"], input[type="email"], textarea').forEach(el => {
+                const key = el.name || el.id
+                if (key && el.value) out['t:' + key] = el.value
+              })
+              document.querySelectorAll('input[type="radio"]:checked').forEach(el => {
+                if (el.name) out['r:' + el.name] = el.value
+              })
+              document.querySelectorAll('input[type="checkbox"]').forEach(el => {
+                const key = el.name || el.id
+                if (key) out['c:' + key] = el.checked ? '1' : '0'
+              })
+              document.querySelectorAll('select').forEach(el => {
+                const key = el.name || el.id
+                if (key) out['s:' + key] = el.value
+              })
+              document.querySelectorAll('[contenteditable="true"], [contenteditable=""]').forEach((el, i) => {
+                const key = el.id || el.getAttribute('data-id') || ('ce-' + i)
+                if (el.textContent) out['e:' + key] = el.innerHTML
+              })
+            } catch (e) { console.warn('[q-b-track] readAnswersFromDom error', e) }
+            return out
+          }
+
+          const writeAnswersToDom = (answers) => {
+            if (!answers || typeof answers !== 'object') return
+            try {
+              for (const [key, val] of Object.entries(answers)) {
+                const sep = key.indexOf(':')
+                if (sep < 0) continue
+                const kind = key.slice(0, sep)
+                const raw = key.slice(sep + 1)
+                if (kind === 't') {
+                  const el = document.querySelector('input[name="'+raw+'"], input[id="'+raw+'"], textarea[name="'+raw+'"], textarea[id="'+raw+'"]')
+                  if (el && el.value !== val) { el.value = String(val); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})) }
+                } else if (kind === 'r') {
+                  const el = document.querySelector('input[type="radio"][name="'+raw+'"][value="'+val+'"]')
+                  if (el && !el.checked) { el.checked = true; el.dispatchEvent(new Event('change', {bubbles:true})) }
+                } else if (kind === 'c') {
+                  const el = document.querySelector('input[type="checkbox"][name="'+raw+'"], input[type="checkbox"][id="'+raw+'"]')
+                  const want = String(val) === '1'
+                  if (el && el.checked !== want) { el.checked = want; el.dispatchEvent(new Event('change', {bubbles:true})) }
+                } else if (kind === 's') {
+                  const el = document.querySelector('select[name="'+raw+'"], select[id="'+raw+'"]')
+                  if (el && el.value !== val) { el.value = String(val); el.dispatchEvent(new Event('change', {bubbles:true})) }
+                } else if (kind === 'e') {
+                  const el = document.getElementById(raw) || document.querySelector('[data-id="'+raw+'"]')
+                  if (el && el.innerHTML !== val) { el.innerHTML = String(val); el.dispatchEvent(new Event('input', {bubbles:true})) }
+                }
+              }
+            } catch (e) { console.warn('[q-b-track] writeAnswersToDom error', e) }
+          }
+
+          const writeAnswersToDomMissing = (answers) => {
+            // Fill empty inputs only — used for retries so we don't clobber user edits
+            if (!answers || typeof answers !== 'object') return
+            try {
+              for (const [key, val] of Object.entries(answers)) {
+                const sep = key.indexOf(':')
+                if (sep < 0) continue
+                const kind = key.slice(0, sep)
+                const raw = key.slice(sep + 1)
+                if (kind === 't') {
+                  const el = document.querySelector('input[name="'+raw+'"], input[id="'+raw+'"], textarea[name="'+raw+'"], textarea[id="'+raw+'"]')
+                  if (el && !el.value) { el.value = String(val); el.dispatchEvent(new Event('input', {bubbles:true})) }
+                } else if (kind === 'e') {
+                  const el = document.getElementById(raw)
+                  if (el && !el.textContent) { el.innerHTML = String(val); el.dispatchEvent(new Event('input', {bubbles:true})) }
+                }
+              }
+            } catch {}
+          }
+          let forceResetConfirm = false
 
           const originalConfirm = window.confirm.bind(window)
           window.confirm = (message) => {
-            const accepted = originalConfirm(message)
+            const accepted = forceResetConfirm ? true : originalConfirm(message)
             if (String(message) === 'Clear all answers and start again?') {
               resetConfirmationAccepted = accepted
             }
             return accepted
           }
 
-          const clampPage = (value) => Math.max(
-            0,
-            Math.min(TOTAL_PAGES - 1, Number.isInteger(value) ? value : 0)
-          )
+          const applyZoom = (percent) => {
+            const root = document.documentElement
+            const scroller = document.scrollingElement || root
+            const ratio = scroller.scrollHeight > 0
+              ? scroller.scrollTop / scroller.scrollHeight
+              : 0
+            root.style.zoom = String(percent / 100)
+            scroller.scrollTop = ratio * scroller.scrollHeight
+          }
+          applyZoom(${this.zoomLevel})
 
-          const snapshotQuizState = () => ({
-            page: clampPage(page),
-            answers: { ...state },
-            started,
-          })
+          // DIAGNOSTIC v3 — expose everything we need to understand SAQ structure
+          setTimeout(() => {
+            try {
+              console.log('[q-b-track] DIAGNOSTIC v3:', {
+                hasPaperState: hasPaperState(),
+                page: typeof page,
+                state: typeof state,
+                TOTAL_PAGES: typeof TOTAL_PAGES,
+                landing_el: document.getElementById('landing') ? 'present' : 'missing',
+                quiz_el: document.getElementById('quiz') ? 'present' : 'missing',
+                startBtn_el: document.getElementById('startBtn') ? 'present' : 'missing',
+                prevBtn_el: document.getElementById('prevBtn') ? 'present' : 'missing',
+                visible_wrapper: (() => {
+                  const main = document.querySelector('main, [role=main], body > div')
+                  return main ? { tag: main.tagName, classes: main.className } : null
+                })(),
+                body_class: document.body.className,
+              })
+              const clickables = document.querySelectorAll('button, [role=button], .option, .answer, .choice, .saq-option')
+              console.log('[q-b-track] Clickables:', clickables.length,
+                Array.from(clickables).slice(0, 15).map(el => ({
+                  tag: el.tagName,
+                  cls: el.className || '',
+                  text: (el.textContent || '').trim().slice(0, 30),
+                  data: JSON.stringify(el.dataset || {}),
+                })))
+              const forms = document.querySelectorAll('input, textarea, select, [contenteditable="true"]')
+              console.log('[q-b-track] Form elements:', forms.length,
+                Array.from(forms).slice(0, 10).map(el => ({
+                  tag: el.tagName, type: el.type || '', name: el.name || '', id: el.id || '',
+                })))
+            } catch (e) { console.warn('[q-b-track] diag failed', e) }
+          }, 800)
+
+          const clampPage = (value) => {
+            let total = 1
+            try {
+              if (typeof TOTAL_PAGES === 'number' && TOTAL_PAGES > 0) total = TOTAL_PAGES
+            } catch { /* SAQ papers do not declare TOTAL_PAGES */ }
+            return Math.max(0, Math.min(total - 1, Number.isInteger(value) ? value : 0))
+          }
+
+          const snapshotQuizState = () => {
+            let p = 0
+            try { if (typeof page === 'number') p = page } catch {}
+            let s = {}
+            if (hasPaperState()) {
+              s = { ...state }
+            } else {
+              s = readAnswersFromDom()
+            }
+            return {
+              page: clampPage(p),
+              answers: s,
+              started,
+            }
+          }
 
           const reportQuizState = () => {
             savedQuizState = snapshotQuizState()
@@ -657,34 +972,48 @@ export class QuestionBankReader {
             if (!value || typeof value !== 'object') return
             if (!value.answers || typeof value.answers !== 'object') return
 
-            for (const key of Object.keys(state)) delete state[key]
+            if (hasPaperState()) {
+              try {
+                for (const key of Object.keys(state)) delete state[key]
+                for (const [question, answer] of Object.entries(value.answers)) {
+                  if (typeof answer === 'number' && Number.isInteger(answer) && answer >= 0) state[question] = answer
+                  else if (typeof answer === 'string') state[question] = answer
+                }
+                page = clampPage(value.page)
+                started = value.started === true
+                savedQuizState = { page, answers: { ...state }, started }
+                hasStoredSnapshot = true
 
-            for (const [question, answer] of Object.entries(value.answers)) {
-              if (Number.isInteger(answer) && answer >= 0) {
-                state[question] = answer
+                try {
+                  if (started) {
+                    if (typeof landing !== 'undefined' && landing) landing.classList.add('hidden')
+                    if (typeof appHeader !== 'undefined' && appHeader) appHeader.classList.remove('hidden')
+                    if (typeof quizEl !== 'undefined' && quizEl) quizEl.classList.remove('hidden')
+                    if (typeof appPager !== 'undefined' && appPager) appPager.classList.remove('hidden')
+                    safeRender()
+                  } else {
+                    if (typeof landing !== 'undefined' && landing) landing.classList.remove('hidden')
+                    if (typeof appHeader !== 'undefined' && appHeader) appHeader.classList.add('hidden')
+                    if (typeof quizEl !== 'undefined' && quizEl) quizEl.classList.add('hidden')
+                    if (typeof appPager !== 'undefined' && appPager) appPager.classList.add('hidden')
+                  }
+                } catch (e) { console.warn('[q-b-track] MCQ visibility toggle', e) }
+              } catch (e) {
+                console.warn('[q-b-track] MCQ restore failed, using DOM', e)
+                writeAnswersToDom(value.answers)
               }
-            }
-
-            page = clampPage(value.page)
-            started = value.started === true
-            savedQuizState = {
-              page,
-              answers: { ...state },
-              started,
-            }
-            hasStoredSnapshot = true
-
-            if (started) {
-              landing.classList.add('hidden')
-              appHeader.classList.remove('hidden')
-              quizEl.classList.remove('hidden')
-              appPager.classList.remove('hidden')
-              render()
             } else {
-              landing.classList.remove('hidden')
-              appHeader.classList.add('hidden')
-              quizEl.classList.add('hidden')
-              appPager.classList.add('hidden')
+              // SAQ path — SAQ papers use same element names (landing, quizEl, started)
+              // with DIFFERENT semantics. Touching them breaks SAQ's own layout/flow.
+              // Best-effort: restore form field VALUES only if we have non-trivial data.
+              // Do NOT touch landing/quizEl/appHeader/appPager/started/render().
+              if (value.answers && typeof value.answers === 'object'
+                  && Object.keys(value.answers).length > 0) {
+                writeAnswersToDom(value.answers)
+                setTimeout(() => writeAnswersToDomMissing(value.answers), 300)
+                setTimeout(() => writeAnswersToDomMissing(value.answers), 900)
+                setTimeout(() => writeAnswersToDomMissing(value.answers), 2000)
+              }
             }
           }
 
@@ -703,12 +1032,12 @@ export class QuestionBankReader {
           quizEl.addEventListener('click', () => reportQuizState())
 
           prevBtn.addEventListener('click', () => {
-            if (page === 0) started = false
+            try { if (page === 0) started = false } catch {}
             reportQuizState()
           })
 
           nextBtn.addEventListener('click', () => {
-            if (page === TOTAL_PAGES - 1) started = false
+            try { if (page === TOTAL_PAGES - 1) started = false } catch {}
             reportQuizState()
           })
 
@@ -725,15 +1054,48 @@ export class QuestionBankReader {
           })
 
           startBtn.addEventListener('click', () => {
-            if (hasStoredSnapshot && savedQuizState) {
-              for (const key of Object.keys(state)) delete state[key]
-              Object.assign(state, savedQuizState.answers)
-              page = clampPage(savedQuizState.page)
-              render()
-            }
+            try {
+              if (hasStoredSnapshot && savedQuizState && hasPaperState()) {
+                for (const key of Object.keys(state)) delete state[key]
+                for (const [k, v] of Object.entries(savedQuizState.answers)) {
+                  if (typeof v === 'number' && Number.isInteger(v) && v >= 0) state[k] = v
+                  else if (typeof v === 'string') state[k] = v
+                }
+                page = clampPage(savedQuizState.page)
+                safeRender()
+              }
+              // SAQ: don't restore state here — let SAQ's own handler run
+            } catch (e) { console.warn('[q-b-track] start restore failed', e) }
             started = true
             reportQuizState()
           })
+
+          // The reader shows the paper's title, score and Reset in its own slim bar,
+          // so the paper's header is hidden and its details are sent up instead.
+          const barHeader = document.getElementById('appHeader')
+          const sendBar = () => {
+            if (!barHeader) return
+            const text = (node) => (node && node.textContent ? node.textContent.trim() : '')
+            parent.postMessage('CC_BAR:' + JSON.stringify({
+              title: text(barHeader.querySelector('.brand h1')),
+              sub: text(barHeader.querySelector('.brand p')),
+              score: text(document.getElementById('score')),
+              showHud: !barHeader.classList.contains('hidden') && !!document.getElementById('reset'),
+            }), '*')
+          }
+          if (barHeader) {
+            const hideStyle = document.createElement('style')
+            hideStyle.textContent = '#appHeader{display:none !important}'
+            ;(document.head || document.documentElement).appendChild(hideStyle)
+            new MutationObserver(() => sendBar()).observe(barHeader, {
+              subtree: true,
+              childList: true,
+              characterData: true,
+              attributes: true,
+              attributeFilter: ['class'],
+            })
+            sendBar()
+          }
 
           window.addEventListener('scroll', () => report(), { passive: true })
           window.addEventListener('pagehide', () => {
@@ -757,8 +1119,8 @@ export class QuestionBankReader {
               event.data.startsWith('CC_FLUSH:')
             ) {
               const requestId = event.data.slice('CC_FLUSH:'.length)
-              report(true)
-              reportQuizState()
+              try { report(true) } catch (e) { console.warn('[q-b-track] scroll flush', e) }
+              try { reportQuizState() } catch (e) { console.warn('[q-b-track] state flush', e) }
               parent.postMessage('CC_FLUSHED:' + requestId, '*')
               return
             }
@@ -772,6 +1134,26 @@ export class QuestionBankReader {
                 ))
               } catch (error) {
                 console.warn('Could not restore saved quiz progress', error)
+              }
+              return
+            }
+
+            if (event.data === 'CC_DO_RESET') {
+              // Confirmed in the reader bar already: press the paper's own Reset
+              // without a second prompt so its normal reset path runs.
+              forceResetConfirm = true
+              try {
+                if (typeof resetBtn !== 'undefined' && resetBtn) resetBtn.click()
+              } finally {
+                forceResetConfirm = false
+              }
+              return
+            }
+
+            if (event.data.startsWith('CC_ZOOM:')) {
+              const percent = Number(event.data.slice(8))
+              if (Number.isFinite(percent) && percent >= 50 && percent <= 200) {
+                applyZoom(percent)
               }
               return
             }

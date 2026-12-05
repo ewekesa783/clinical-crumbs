@@ -1,8 +1,11 @@
 import './style.css'
+import { isAdminBuild } from './lib/admin/admin-mode'
 import { applyAppFontScale } from './lib/app-font-scale'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
+import { startAppUpdateChecks } from './lib/app-update/app-update'
+import { startSyncScheduler } from './lib/sync/sync-scheduler'
 import starterLibraryArchiveUrl from '../../assets/bootstrap/medvault-starter-library.zip?url'
 import { installStarterLibrary } from './lib/library/starter-library'
 import { getInstalledContentVersion } from './lib/library/remote-content-updater'
@@ -19,13 +22,14 @@ import {
 import { goBackInLibrary, handleLibraryClick, openLibraryResource, renderLibraryPage, updateActiveLessonReadingPreferences } from './lib/library/library-page'
 import { getReadingHistory } from './lib/library/reading-history'
 import { getReadingPreferences, saveReadingPreferences } from './lib/library/reading-preferences'
-import { clearAllBookmarks, getBookmarks } from './lib/library/bookmarks'
+import { clearAllBookmarks, getBookmarks, removeBookmark } from './lib/library/bookmarks'
 import { searchLibraryAndNotes } from './lib/library/search'
 import { androidAuthCallbackUrl, auth } from './lib/auth'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { QuestionBankPage } from './lib/question-bank/question-bank-page'
 import { QuestionBankReader } from './lib/question-bank/question-bank-reader'
 import { OscePage } from './lib/osce/osce-page'
+import { oscePackageRepository } from './lib/osce/repositories'
 import { OsceReader } from './lib/osce/osce-reader'
 import { getQuestionBankDashboardStats } from './lib/question-bank/dashboard-stats'
 import {
@@ -39,16 +43,49 @@ import {
 
 const isAndroidApp = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
 
+// Remove only the withdrawn OSCE package before allowing content updates.
+// The replacement package and the OSCE feature itself are not affected.
+// Admin builds are deliberately excluded.
+const retiredOsceCleanupPromise: Promise<boolean> = (async () => {
+  if (isAdminBuild) return true
+
+  const retiredOscePackageUuids: readonly string[] = [
+    '58f3c257-8c23-426e-8edf-7cf368480eb2', // "paediatrics-and-child-health", imported 27 Nov 2026
+  ]
+
+  try {
+    for (const uuid of retiredOscePackageUuids) {
+      if (await oscePackageRepository.get(uuid)) {
+        await oscePackageRepository.delete(uuid)
+      }
+    }
+    return true
+  } catch (error) {
+    console.warn('Could not remove a retired OSCE package; content updates are blocked.', error)
+    return false
+  }
+})()
+
+
 let lastAutomaticContentCheckAt = 0
 
 function runAutomaticContentUpdateCheck(): void {
+  if (isAdminBuild) return
   const now = Date.now()
   if (now - lastAutomaticContentCheckAt < 60_000) return
 
   lastAutomaticContentCheckAt = now
-  void checkAndInstallContentUpdate('automatic').catch((error) => {
-    console.error('Automatic content update check failed:', error)
-  })
+  void retiredOsceCleanupPromise
+    .then((retirementComplete) => {
+      if (!retirementComplete) {
+        console.error('Automatic content update skipped because retired OSCE cleanup did not complete.')
+        return
+      }
+      return checkAndInstallContentUpdate('automatic')
+    })
+    .catch((error) => {
+      console.error('Automatic content update check failed:', error)
+    })
 }
 
 
@@ -80,7 +117,7 @@ app.innerHTML = `
       <nav class="android-drawer-nav android-drawer-preferences" aria-label="Preferences">
         <a class="nav-item" href="#" data-page="settings"><span class="nav-icon">⚙</span><span>Settings</span></a>
       </nav>
-      <div class="android-drawer-version">v1.0.4</div>
+      <div class="android-drawer-version">v${__APP_VERSION__}</div>
     </aside>
 
     <aside class="sidebar">
@@ -454,6 +491,7 @@ function applyTheme(themeId: ThemeId, persist = true) {
 
   root.dataset.theme = themeId
   root.classList.toggle('dark-theme', selectedTheme.mode === 'dark')
+  window.dispatchEvent(new Event('clinical-crumbs-theme-change'))
 
   if (persist) {
     try {
@@ -490,6 +528,143 @@ if (dashboardContent) {
   const homeContent = dashboardContent.innerHTML
   let libraryView: DocumentFragment | null = null
   let libraryLoadGeneration = 0
+
+
+  function installAndroidHomeShell(): void {
+    if (!isAndroidApp || !dashboardContent) return
+
+    const template = document.createElement('template')
+    template.innerHTML = homeContent
+
+    const welcome = template.content.querySelector<HTMLElement>('.welcome-section')
+    const topGrid = template.content.querySelector<HTMLElement>('.dashboard-grid-top')
+    const bookmarksCard = template.content.querySelector<HTMLElement>('.bookmarks-card')
+    const bottomGrid = template.content.querySelector<HTMLElement>('.dashboard-grid-bottom')
+
+    if (!welcome || !topGrid) {
+      throw new Error('The approved Home content could not be prepared for Android.')
+    }
+
+    bookmarksCard?.remove()
+    bottomGrid?.remove()
+
+    const shell = document.createElement('div')
+    shell.className = 'android-home-shell'
+
+    const switcher = document.createElement('nav')
+    switcher.className = 'android-home-switcher'
+    switcher.setAttribute('aria-label', 'Home sections')
+
+    const panels = [
+      { id: 'home', label: 'Home' },
+      { id: 'recent', label: 'Recent' },
+      { id: 'question', label: 'Practice' },
+    ]
+
+    const indicator = document.createElement('span')
+    indicator.className = 'android-home-indicator'
+    indicator.setAttribute('aria-hidden', 'true')
+    switcher.append(indicator)
+
+    const panelIcons: Record<string, string> = {
+      home: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg>',
+      recent: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+      question: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.2 14.5a6 6 0 1 1 7.6 0c-.9.7-1.3 1.5-1.4 2.5H9.6c-.1-1-.5-1.8-1.4-2.5Z"/></svg>',
+    }
+
+    for (const panel of panels) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.androidHomePanel = panel.id
+      button.setAttribute('aria-label', panel.label)
+      button.setAttribute('title', panel.label)
+      button.classList.toggle('is-active', panel.id === 'home')
+      button.setAttribute('aria-pressed', String(panel.id === 'home'))
+      button.innerHTML = `${panelIcons[panel.id]}<span>${panel.label}</span>`
+      switcher.append(button)
+    }
+
+    const createPanel = (id: string, title: string): HTMLElement => {
+      const panel = document.createElement('section')
+      panel.className = 'android-home-panel'
+      panel.dataset.androidHomeView = id
+      panel.hidden = id !== 'home'
+
+      if (id !== 'home' && id !== 'question') {
+        const heading = document.createElement('div')
+        heading.className = 'android-home-panel-heading'
+        const headingTitle = document.createElement('h2')
+        headingTitle.textContent = title
+        heading.append(headingTitle)
+        panel.append(heading)
+      }
+
+      return panel
+    }
+
+    const homePanel = createPanel('home', 'Home')
+    const recentPanel = createPanel('recent', 'Recent')
+    const questionPanel = createPanel('question', 'Question')
+
+    const bookmarksSection = document.createElement('section')
+    bookmarksSection.className = 'android-bookmarks-section'
+    bookmarksSection.innerHTML = `
+      <div class="android-bookmarks-heading">
+        <h2>Bookmarks</h2>
+        <button class="android-bookmarks-clear" type="button" data-clear-bookmarks aria-label="Delete all bookmarks" title="Delete all bookmarks">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V4h6v2m3 0-.8 14H6.8L6 6m4 4v6m4-6v6"/></svg>
+        </button>
+      </div>
+      <div class="android-bookmarks-list" data-dashboard-bookmarks>
+        <p class="recent-history-empty">Loading bookmarks…</p>
+      </div>
+      <button class="android-bookmarks-view-all" type="button" data-android-view-bookmarks>
+        View bookmarks <span aria-hidden="true">→</span>
+      </button>
+    `
+
+    homePanel.append(welcome, topGrid, bookmarksSection)
+
+    const historyTarget = document.createElement('section')
+    historyTarget.className = 'dashboard-card reading-history-page'
+    historyTarget.dataset.androidReadingHistory = ''
+    recentPanel.append(historyTarget)
+
+    const questionHost = document.createElement('div')
+    questionHost.dataset.questionBankDashboard = ''
+    questionPanel.append(questionHost)
+
+    shell.append(switcher, homePanel, recentPanel, questionPanel)
+    dashboardContent.replaceChildren(shell)
+
+    // Keep the existing search control and its listener, but give it
+    // a persistent position beside the Android home navigation.
+    const searchToggle = document.querySelector<HTMLButtonElement>('.mobile-search-toggle')
+    if (searchToggle && searchToggle.parentElement !== document.body) {
+      document.body.append(searchToggle)
+    }
+  }
+
+  function switchAndroidHomePanel(panelId: string): void {
+    if (!isAndroidApp || !dashboardContent) return
+
+    dashboardContent.querySelectorAll<HTMLElement>('[data-android-home-view]').forEach(panel => {
+      panel.hidden = panel.dataset.androidHomeView !== panelId
+    })
+
+    const buttons = [...dashboardContent.querySelectorAll<HTMLButtonElement>('[data-android-home-panel]')]
+    buttons.forEach(button => {
+      const active = button.dataset.androidHomePanel === panelId
+      button.classList.toggle('is-active', active)
+      button.setAttribute('aria-pressed', String(active))
+    })
+
+    const activeIndex = buttons.findIndex(button => button.dataset.androidHomePanel === panelId)
+    const switcher = dashboardContent.querySelector<HTMLElement>('.android-home-switcher')
+    if (switcher && activeIndex >= 0) {
+      switcher.style.setProperty('--active-index', String(activeIndex))
+    }
+  }
 
   window.addEventListener('message', event => {
     if (event.data?.type !== 'clinical-crumbs-lesson-back') return
@@ -665,7 +840,7 @@ if (dashboardContent) {
 
   async function renderRecentReadingHistory() {
     const target = dashboardContent?.querySelector<HTMLElement>('[data-recent-reading-history]')
-    if (!target) return
+    if (!target && !isAndroidApp) return
 
     try {
       const entries = await getReadingHistory(4)
@@ -694,6 +869,8 @@ if (dashboardContent) {
         }
       }
 
+      if (!target) return
+
       if (!entries.length) {
         target.innerHTML = '<p class="recent-history-empty">Your recently opened learning materials will appear here.</p>'
         return
@@ -706,23 +883,28 @@ if (dashboardContent) {
         </button>
       `).join('')
     } catch (error) {
+      if (!target) return
       target.innerHTML = `<p class="recent-history-empty">${escapeHistoryText(error instanceof Error ? error.message : 'Reading history could not be loaded.')}</p>`
     }
   }
 
   async function renderDashboardBookmarks() {
     let target = dashboardContent?.querySelector<HTMLElement>('[data-dashboard-bookmarks]')
-    if (!target) return
+    const androidCount = dashboardContent?.querySelector<HTMLElement>('[data-bookmark-count]')
+    if (!target && !androidCount) return
 
     try {
       const allEntries = await getBookmarks()
       const entries = allEntries.slice(0, 4)
 
       target = dashboardContent?.querySelector<HTMLElement>('[data-dashboard-bookmarks]')
-      if (!target) return
-
       const count = dashboardContent?.querySelector<HTMLElement>('[data-bookmark-count]')
-      if (count) count.textContent = `${allEntries.length} SAVED`
+      if (count) {
+        count.textContent = isAndroidApp
+          ? String(allEntries.length)
+          : `${allEntries.length} SAVED`
+      }
+      if (!target) return
 
       if (!entries.length) {
         target.innerHTML = '<p class="recent-history-empty">No bookmarks yet. Save a resource while reading to find it here.</p>'
@@ -1119,11 +1301,22 @@ if (dashboardContent) {
         </section>
         <section class="dashboard-card reading-history-page">
           ${entries.length ? `
-            <button class="card-action" type="button" data-clear-bookmarks>
-              Clear all bookmarks <span aria-hidden="true">×</span>
+            <button class="${isAndroidApp ? 'android-bookmarks-clear-all' : 'card-action'}" type="button" data-clear-bookmarks>
+              ${isAndroidApp ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V4h6v2m3 0-.8 14H6.8L6 6m4 4v6m4-6v6"/></svg> Clear all bookmarks' : 'Clear all bookmarks <span aria-hidden="true">×</span>'}
             </button>
-            <div class="reading-history-list">
-              ${entries.map(entry => `
+            <div class="reading-history-list ${isAndroidApp ? 'android-bookmark-list' : ''}">
+              ${entries.map(entry => isAndroidApp ? `
+                <div class="android-bookmark-entry">
+                  <button class="reading-history-entry" type="button" data-bookmark-resource="${escapeHistoryText(entry.resourceUuid)}">
+                    <strong>${escapeHistoryText(entry.title)}</strong>
+                    <span class="reading-history-entry-date">Saved ${new Date(entry.dateAdded).toLocaleDateString()}</span>
+                    <span aria-hidden="true">↗</span>
+                  </button>
+                  <button class="android-bookmark-remove" type="button" data-remove-bookmark="${escapeHistoryText(entry.resourceUuid)}" aria-label="Remove ${escapeHistoryText(entry.title)}" title="Remove bookmark">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V4h6v2m3 0-.8 14H6.8L6 6m4 4v6m4-6v6"/></svg>
+                  </button>
+                </div>
+              ` : `
                 <button class="reading-history-entry" type="button" data-bookmark-resource="${escapeHistoryText(entry.resourceUuid)}">
                   <strong>${escapeHistoryText(entry.title)}</strong>
                   <span class="reading-history-entry-date">Saved ${new Date(entry.dateAdded).toLocaleDateString()}</span>
@@ -1143,6 +1336,34 @@ if (dashboardContent) {
         <section class="dashboard-card"><h2>Unable to load bookmarks.</h2>
           <p>${escapeHistoryText(error instanceof Error ? error.message : 'An unexpected error occurred.')}</p>
         </section>
+      `
+    }
+  }
+
+  async function renderAndroidReadingHistory() {
+    if (!isAndroidApp || !dashboardContent) return
+
+    const target = dashboardContent.querySelector<HTMLElement>('[data-android-reading-history]')
+    if (!target) return
+
+    try {
+      const entries = await getReadingHistory()
+      target.innerHTML = entries.length ? `
+        <div class="reading-history-list">
+          ${entries.map(entry => `
+            <button class="reading-history-entry" type="button" data-history-resource="${escapeHistoryText(entry.resourceUuid)}">
+              <strong>${escapeHistoryText(entry.title)}</strong>
+              <span class="reading-history-entry-date">${new Date(entry.lastOpenedAt).toLocaleString()}</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+          `).join('')}
+        </div>
+      ` : '<div class="notes-empty"><h2>No reading history yet.</h2><p>Open a PDF or interactive lesson in your library and it will appear here.</p></div>'
+    } catch (error) {
+      target.innerHTML = `
+        <div class="notes-empty"><h2>Unable to load reading history.</h2>
+          <p>${escapeHistoryText(error instanceof Error ? error.message : 'An unexpected error occurred.')}</p>
+        </div>
       `
     }
   }
@@ -1409,7 +1630,7 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
         </p>
       </section>
 
-      <section class="settings-section">
+      ${isAdminBuild ? '' : `<section class="settings-section">
         <div class="settings-section-heading">
           <div>
             <p class="eyebrow">LIBRARY</p>
@@ -1435,7 +1656,7 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
             </button>
           </div>
         </div>
-      </section>
+      </section>`}
     `
 
     const readingPreferences = getReadingPreferences()
@@ -1476,6 +1697,7 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
       })
     })
 
+    if (!isAdminBuild) {
     const installedVersionElement = dashboardContent.querySelector<HTMLElement>(
       '[data-installed-content-version]',
     )
@@ -1527,12 +1749,23 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
     })
 
     checkUpdatesButton?.addEventListener('click', () => {
-      void checkAndInstallContentUpdate('manual').catch(() => undefined)
+      void retiredOsceCleanupPromise
+        .then((retirementComplete) => {
+          if (!retirementComplete) {
+            console.warn('Manual content update skipped because retired OSCE cleanup did not complete.')
+            return
+          }
+          return checkAndInstallContentUpdate('manual')
+        })
+        .catch((error) => {
+          console.error('Manual content update check failed:', error)
+        })
     })
 
     void getInstalledContentVersion()
       .then(showInstalledVersion)
       .catch(() => showInstalledVersion(null))
+    }
 
   }
 
@@ -1622,10 +1855,16 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
     if (currentPage === 'osce' && osceReader !== null && page !== 'osce') {
       await osceReader.flushProgress()
       document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
-      osceReaderView = document.createDocumentFragment()
+      // Keep the OSCE DOM attached (hidden) so the iframe's browsing context survives.
+      // Fragment-detach would reload srcdoc and destroy the HTML experience's state.
+      const keepalive = document.createElement('div')
+      keepalive.id = 'osce-reader-keepalive'
+      keepalive.style.display = 'none'
       while (dashboardContent.firstChild) {
-        osceReaderView.append(dashboardContent.firstChild)
+        keepalive.append(dashboardContent.firstChild)
       }
+      document.body.append(keepalive)
+      osceReaderView = null
     } else if (currentPage === 'osce' && page !== 'osce') {
       osceView = document.createDocumentFragment()
       while (dashboardContent.firstChild) {
@@ -1636,14 +1875,22 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
     const selectedPage = pages[page]
 
     if (page === 'home') {
-      dashboardContent.innerHTML = homeContent
-      dashboardContent.insertAdjacentHTML(
-        'beforeend',
-        '<div data-question-bank-dashboard></div>',
-      )
-      void renderRecentReadingHistory()
-      void renderDashboardBookmarks()
-      void renderQuestionBankDashboard()
+      if (isAndroidApp) {
+        installAndroidHomeShell()
+        void renderRecentReadingHistory()
+        void renderDashboardBookmarks()
+        void renderAndroidReadingHistory()
+        void renderQuestionBankDashboard()
+      } else {
+        dashboardContent.innerHTML = homeContent
+        dashboardContent.insertAdjacentHTML(
+          'beforeend',
+          '<div data-question-bank-dashboard></div>',
+        )
+        void renderRecentReadingHistory()
+        void renderDashboardBookmarks()
+        void renderQuestionBankDashboard()
+      }
     } else if (page === 'account') {
       authMode = 'signin'
       emailFormVisible = false
@@ -1673,7 +1920,14 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
         void questionBankPage.render()
       }
     } else if (page === 'osce') {
-      if (osceReaderView) {
+      const preserved = document.getElementById('osce-reader-keepalive')
+      if (preserved) {
+        while (preserved.firstChild) {
+          dashboardContent.append(preserved.firstChild)
+        }
+        preserved.remove()
+        document.querySelector('.app-shell')?.classList.add('osce-reader-active')
+      } else if (osceReaderView) {
         dashboardContent.replaceChildren(osceReaderView)
         document.querySelector('.app-shell')?.classList.add('osce-reader-active')
         osceReaderView = null
@@ -1849,6 +2103,17 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
       if (openPdfMenu) {
         openPdfMenu.open = false
         return
+      }
+
+      if (document.querySelector('.nav-item[data-page="home"].active')) {
+        const activeHomePanel = dashboardContent?.querySelector<HTMLElement>(
+          '[data-android-home-view]:not([hidden])',
+        )?.dataset.androidHomeView
+
+        if (activeHomePanel && activeHomePanel !== 'home') {
+          switchAndroidHomePanel('home')
+          return
+        }
       }
 
       if (questionBankReader && questionBankReaderView === null) {
@@ -2085,6 +2350,21 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
   dashboardContent.addEventListener('click', async (event) => {
     if (!(event.target instanceof Element)) return
 
+    if (isAndroidApp) {
+      const panelButton = event.target.closest<HTMLButtonElement>('[data-android-home-panel]')
+      if (panelButton) {
+        const panelId = panelButton.dataset.androidHomePanel
+        if (panelId) switchAndroidHomePanel(panelId)
+        return
+      }
+
+      if (event.target.closest('[data-android-view-bookmarks]')) {
+        await navigateTo('bookmarks')
+        return
+      }
+
+    }
+
     if (event.target.closest('[data-library-retry]')) {
       void openLibrary()
       return
@@ -2095,13 +2375,30 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
 
       try {
         await clearAllBookmarks()
-        await renderBookmarksPage()
+        const page = document.querySelector<HTMLAnchorElement>('.nav-item.active[data-page]')?.dataset.page
+        if (page === 'bookmarks') await renderBookmarksPage()
+        else await renderDashboardBookmarks()
       } catch (error) {
         window.alert(error instanceof Error ? error.message : 'Bookmarks could not be deleted.')
       }
       return
     }
 
+
+    const removeButton = event.target.closest<HTMLButtonElement>('[data-remove-bookmark]')
+    if (removeButton) {
+      const uuid = removeButton.dataset.removeBookmark
+      if (!uuid) return
+      try {
+        await removeBookmark(uuid)
+        const page = document.querySelector<HTMLAnchorElement>('.nav-item.active[data-page]')?.dataset.page
+        if (page === 'bookmarks') await renderBookmarksPage()
+        else await renderDashboardBookmarks()
+      } catch (error) {
+        window.alert(error instanceof Error ? error.message : 'The bookmark could not be removed.')
+      }
+      return
+    }
 
     const recentResource = event.target.closest<HTMLElement>('[data-recent-resource], [data-history-resource], [data-bookmark-resource]')
     const recentResourceUuid = recentResource?.dataset.recentResource ?? recentResource?.dataset.historyResource ?? recentResource?.dataset.bookmarkResource
@@ -2267,20 +2564,32 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
     }
   })
 
-  void renderRecentReadingHistory()
-  void renderDashboardBookmarks()
+  const homeIsActive = document.querySelector('.nav-item[data-page="home"]')?.classList.contains('active')
+
+  if (isAndroidApp) {
+    if (homeIsActive) {
+      installAndroidHomeShell()
+      void renderRecentReadingHistory()
+      void renderDashboardBookmarks()
+      void renderAndroidReadingHistory()
+      void renderQuestionBankDashboard()
+    }
+  } else {
+    void renderRecentReadingHistory()
+    void renderDashboardBookmarks()
+
+    if (homeIsActive) {
+      dashboardContent.insertAdjacentHTML(
+        'beforeend',
+        '<div data-question-bank-dashboard></div>',
+      )
+      void renderQuestionBankDashboard()
+    }
+  }
 
   window.addEventListener('clinical-crumbs:bookmarks-changed', () => {
     void renderDashboardBookmarks()
   })
-
-  if (document.querySelector('.nav-item[data-page="home"]')?.classList.contains('active')) {
-    dashboardContent.insertAdjacentHTML(
-      'beforeend',
-      '<div data-question-bank-dashboard></div>',
-    )
-    void renderQuestionBankDashboard()
-  }
 
   window.addEventListener('clinical-crumbs:navigate-account', () => navigateTo('account'))
 
@@ -2293,7 +2602,61 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
 }
 
 // Check without blocking the initial UI, then check again when the app returns.
+if (!isAdminBuild) {
 runAutomaticContentUpdateCheck()
+
+// ============================================================
+// Auto-sync triggers: on visibility, on online, every 60s, on start
+// ============================================================
+let lastAutoSyncAt = 0
+async function maybeAutoSync(): Promise<void> {
+  if (!isSupabaseConfigured) return
+  if (Date.now() - lastAutoSyncAt < 30_000) return
+  try {
+    const { supabase: s } = await import('./lib/supabase')
+    if (!s) return
+    const { data } = await s.auth.getSession()
+    if (!data.session) return
+    lastAutoSyncAt = Date.now()
+    const { syncCoordinator } = await import('./lib/sync/sync-coordinator')
+    await syncCoordinator.sync()
+    window.dispatchEvent(new Event('clinical-crumbs:sync-applied'))
+  } catch (err) {
+    console.warn('Auto-sync failed:', err)
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void maybeAutoSync()
+})
+window.addEventListener('online', () => void maybeAutoSync())
+setInterval(() => {
+  if (document.visibilityState === 'visible') void maybeAutoSync()
+}, 60_000)
+// Android user app: tell people when a newer APK is available.
+void startAppUpdateChecks()
+// Fast sync: upload soon after a change, pull when another device writes.
+void startSyncScheduler()
+// OSCE packages withdrawn from the published library. A device that installed one
+// of them earlier keeps it until this removes it. User builds only: the admin app
+// returns immediately, so packages imported in the admin app are never touched.
+const RETIRED_OSCE_PACKAGE_UUIDS: readonly string[] = [
+  '58f3c257-8c23-426e-8edf-7cf368480eb2', // "paediatrics-and-child-health", imported 27 Nov 2026
+]
+void (async () => {
+  if (isAdminBuild) return
+  try {
+    for (const uuid of RETIRED_OSCE_PACKAGE_UUIDS) {
+      if (await oscePackageRepository.get(uuid)) {
+        await oscePackageRepository.delete(uuid)
+      }
+    }
+  } catch (error) {
+    console.warn('Could not remove a retired OSCE package.', error)
+  }
+})()
+
+void maybeAutoSync()
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -2309,6 +2672,7 @@ if (isAndroidApp) {
   }).catch((error) => {
     console.error('Could not register Android app-state listener:', error)
   })
+}
 }
 
 // Account panel shared by the sidebar and top-right avatar.

@@ -122,6 +122,31 @@ function validateCurriculum(value: unknown): OsceCurriculumPackage {
     )
   }
 
+  if (value.experience !== undefined) {
+    const experience = requireObject(value.experience, 'experience')
+
+    if (experience.type !== 'html') {
+      throw new InvalidOscePackageError(
+        'Unsupported OSCE experience type. Expected "html".',
+      )
+    }
+
+    const entry = requireString(experience.entry, 'experience.entry')
+    const segments = entry.split('/')
+
+    if (
+      !entry.startsWith('experiences/')
+      || !/\.(html|htm)$/i.test(entry)
+      || entry.startsWith('/')
+      || entry.includes('\\')
+      || segments.some((part) => part === '..' || part === '')
+    ) {
+      throw new InvalidOscePackageError(
+        'The HTML experience entry must be a safe .html file inside the experiences folder.',
+      )
+    }
+  }
+
   const curriculum = requireObject(value.curriculum, 'curriculum')
   requireString(curriculum.id, 'curriculum.id')
   requireString(curriculum.name, 'curriculum.name')
@@ -405,6 +430,18 @@ function validateCurriculum(value: unknown): OsceCurriculumPackage {
 
   return value as unknown as OsceCurriculumPackage
 }
+
+/**
+ * Validate curriculum JSON when restoring an OSCE package through a
+ * content archive rather than through the file-import workflow.
+ * Reuse the validator used by normal OSCE imports.
+ */
+export function validateOsceCurriculumPackage(
+  value: unknown,
+): OsceCurriculumPackage {
+  return validateCurriculum(value)
+}
+
 function validateManifest(value: unknown): OsceManifest {
   if (!isRecord(value)) {
     throw new InvalidOscePackageError(
@@ -490,6 +527,124 @@ async function decodeZipText(
   }
 }
 
+async function readStandaloneHtml(file: File): Promise<ParsedOscePackage> {
+  const maximumFileSize = 8 * 1024 * 1024
+
+  if (file.size === 0 || file.size > maximumFileSize) {
+    throw new InvalidOscePackageError(
+      'The HTML file is empty or exceeds the 8 MB file-size limit.',
+    )
+  }
+
+  const bytes = await file.arrayBuffer()
+  let html: string
+
+  try {
+    html = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new InvalidOscePackageError(
+      'The selected HTML file is not valid UTF-8 text.',
+    )
+  }
+
+  if (!/<html[\s>]/i.test(html) && !/<!doctype\s+html/i.test(html)) {
+    throw new InvalidOscePackageError(
+      'The selected file does not appear to be a complete HTML document.',
+    )
+  }
+
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const hash = Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+
+  const originalBase = file.name.replace(/\.(html|htm)$/i, '')
+  const packageName = originalBase.trim() || 'Interactive OSCE experience'
+  const entry = 'experiences/experience.html'
+  const now = new Date().toISOString()
+  const stationId = 'html-experience'
+  const sectionId = 'html-experience-section'
+
+  const curriculum = {
+    id: 'html-experience-curriculum',
+    name: packageName,
+    description: 'Interactive HTML OSCE experience',
+    sections: [{
+      id: sectionId,
+      name: 'Interactive experience',
+      description: 'Open the complete interactive HTML experience.',
+      contentType: 'interactive-html',
+      workingReferenceDate: now,
+      meta: {},
+      index: [{
+        order: 1,
+        id: stationId,
+        slug: 'interactive-experience',
+        title: packageName,
+        category: 'Interactive experience',
+        difficulty: 1,
+        status: 'complete',
+      }],
+      stations: [{
+        id: stationId,
+        order: 1,
+        slug: 'interactive-experience',
+        title: packageName,
+        category: 'Interactive experience',
+        difficulty: 1,
+        status: 'complete',
+        version: '1.0.0',
+        sourceRef: { page: 1, edition: 'Standalone HTML' },
+        tags: ['interactive-html'],
+        candidate: {
+          information: 'Open the interactive experience.',
+          task: 'Complete the activities presented in the experience.',
+        },
+        hiddenInformation: [],
+        checklist: [],
+        marking: { domains: [], totalMarks: 0 },
+        criticalError: [],
+        majorOmissions: [],
+        minorOmissions: [],
+        modelAnswer: [],
+        reasoning: {
+          interpretation: 'Presented within the interactive experience.',
+          differentials: [],
+          initialManagement: 'Presented within the interactive experience.',
+          highYield: 'Presented within the interactive experience.',
+        },
+        examinerQuestions: [],
+        takeaways: [],
+      }],
+    }],
+  }
+
+  const packageValue = {
+    format: 'curriculum-package',
+    formatVersion: '1.0',
+    packageId: `html-${hash}`,
+    packageVersion: '1.0.0',
+    packageName,
+    generatedAt: now,
+    description: 'Standalone interactive HTML OSCE experience.',
+    disclaimer: 'Use this learning resource alongside current clinical guidance.',
+    publisher: 'Clinical Crumbs',
+    curriculum,
+    experience: { type: 'html' as const, entry },
+  }
+
+  return {
+    curriculum: packageValue as unknown as OsceCurriculumPackage,
+    curriculumJson: JSON.stringify(packageValue),
+    manifest: null,
+    assets: [{
+      path: entry,
+      blob: new Blob([bytes], { type: 'text/html' }),
+      mimeType: 'text/html',
+    }],
+  }
+}
+
 async function readStandaloneJson(file: File): Promise<ParsedOscePackage> {
   let curriculumJson: string
 
@@ -517,11 +672,21 @@ async function readStandaloneJson(file: File): Promise<ParsedOscePackage> {
 
 async function extractZipAssets(zip: JSZip): Promise<ParsedOsceAsset[]> {
   const supportedTypes: Record<string, string> = {
+    html: 'text/html',
+    htm: 'text/html',
+    css: 'text/css',
+    js: 'text/javascript',
+    mjs: 'text/javascript',
     png: 'image/png',
     jpg: 'image/jpeg',
     jpeg: 'image/jpeg',
     webp: 'image/webp',
     gif: 'image/gif',
+    svg: 'image/svg+xml',
+    woff: 'font/woff',
+    woff2: 'font/woff2',
+    ttf: 'font/ttf',
+    otf: 'font/otf',
   }
 
   const maximumFiles = 40
@@ -531,7 +696,11 @@ async function extractZipAssets(zip: JSZip): Promise<ParsedOsceAsset[]> {
   let totalSize = 0
 
   for (const [path, entry] of Object.entries(zip.files)) {
-    if (entry.dir || !path.startsWith('assets/')) continue
+    if (entry.dir) continue
+
+    const isAsset = path.startsWith('assets/')
+    const isExperience = path.startsWith('experiences/')
+    if (!isAsset && !isExperience) continue
 
     const segments = path.split('/')
     if (
@@ -549,13 +718,19 @@ async function extractZipAssets(zip: JSZip): Promise<ParsedOsceAsset[]> {
 
     if (!mimeType) {
       throw new InvalidOscePackageError(
-        `Unsupported file type in the assets folder: "${path}". Use PNG, JPEG, WebP or GIF images.`,
+        `Unsupported file type in the OSCE package: "${path}". Supported files include HTML, CSS, JavaScript, images and fonts.`,
+      )
+    }
+
+    if (isExperience && !['html', 'htm', 'css', 'js', 'mjs'].includes(extension)) {
+      throw new InvalidOscePackageError(
+        `Only HTML, CSS and JavaScript files are allowed in the experiences folder: "${path}".`,
       )
     }
 
     if (assets.length >= maximumFiles) {
       throw new InvalidOscePackageError(
-        `The OSCE package exceeds the limit of ${maximumFiles} images.`,
+        `The OSCE package exceeds the limit of ${maximumFiles} files.`,
       )
     }
 
@@ -563,14 +738,14 @@ async function extractZipAssets(zip: JSZip): Promise<ParsedOsceAsset[]> {
 
     if (blob.size === 0 || blob.size > maximumFileSize) {
       throw new InvalidOscePackageError(
-        `The image "${path}" is empty or exceeds the 8 MB per-image limit.`,
+        `The file "${path}" is empty or exceeds the 8 MB per-file limit.`,
       )
     }
 
     totalSize += blob.size
     if (totalSize > maximumTotalSize) {
       throw new InvalidOscePackageError(
-        'The OSCE package images exceed the 30 MB total size limit.',
+        'The OSCE package assets exceed the 30 MB total size limit.',
       )
     }
 
@@ -621,6 +796,15 @@ async function readZip(file: File): Promise<ParsedOscePackage> {
 
   const assets = await extractZipAssets(zip)
 
+  if (
+    curriculum.experience
+    && !assets.some((asset) => asset.path === curriculum.experience?.entry)
+  ) {
+    throw new InvalidOscePackageError(
+      `The declared HTML experience "${curriculum.experience.entry}" is missing from the ZIP archive.`,
+    )
+  }
+
   return {
     curriculum,
     curriculumJson,
@@ -638,11 +822,15 @@ export async function readOscePackageFile(
     return readStandaloneJson(file)
   }
 
+  if (extension === 'html' || extension === 'htm') {
+    return readStandaloneHtml(file)
+  }
+
   if (extension === 'zip') {
     return readZip(file)
   }
 
   throw new InvalidOscePackageError(
-    'Unsupported OSCE file. Select a .zip package or standalone .json curriculum.',
+    'Unsupported OSCE file. Select a .zip package, .json curriculum or standalone .html experience.',
   )
 }

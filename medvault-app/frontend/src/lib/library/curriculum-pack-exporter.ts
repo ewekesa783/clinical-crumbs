@@ -261,7 +261,14 @@ export async function exportCurriculumPack(): Promise<CurriculumPackExportResult
 
     archive.file(
       'question-bank/folders.json',
-      JSON.stringify(questionBankFolders, null, 2),
+      JSON.stringify(
+        questionBankFolders.map((folder) => ({
+          ...folder,
+          parentUuid: folder.parentUuid || null,
+        })),
+        null,
+        2,
+      ),
     )
     archive.file(
       'question-bank/sessions.json',

@@ -1,4 +1,8 @@
 import { databasePromise } from '../sync/database'
+import {
+  enqueueReadingHistory,
+  enqueueReadingProgress,
+} from '../sync/reading-history-sync'
 
 export type ReadingProgress =
   | {
@@ -30,13 +34,15 @@ export async function recordResourceOpened(resource: {
     resource.uuid,
   ) as ReadingHistoryEntry | undefined
 
-  await db.put('reading_history', {
+  const entry = {
     ...existing,
     resourceUuid: resource.uuid,
     title: resource.title,
     format: resource.format,
     lastOpenedAt: Date.now(),
-  } satisfies ReadingHistoryEntry)
+  } satisfies ReadingHistoryEntry
+  await db.put('reading_history', entry)
+  void enqueueReadingHistory(entry)
 }
 
 export async function getReadingProgress(
@@ -67,6 +73,8 @@ export async function saveReadingProgress(
     ...entry,
     progress,
   } satisfies ReadingHistoryEntry)
+
+  if (progress.kind === 'pdf') enqueueReadingProgress(resourceUuid)
 }
 
 export async function getReadingHistory(

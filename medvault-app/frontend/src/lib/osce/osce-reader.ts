@@ -48,6 +48,10 @@ export class OsceReader {
   private pendingSave: Promise<void> = Promise.resolve()
   private openGeneration = 0
   private assetUrls = new Map<string, string>()
+  private experienceAssets = new Map<string, Blob>()
+  private experienceMode = false
+  private experienceFrame: HTMLIFrameElement | null = null
+  private readonly onThemeChange = () => this.sendExperienceTheme()
 
   constructor(container: HTMLElement, onBack: () => void) {
     this.container = container
@@ -95,6 +99,7 @@ export class OsceReader {
       this.clearAssetUrls()
       for (const asset of assets) {
         this.assetUrls.set(asset.path, URL.createObjectURL(asset.blob))
+        this.experienceAssets.set(asset.path, asset.blob)
       }
 
       const options = this.progressOptions()
@@ -128,7 +133,342 @@ export class OsceReader {
     }
   }
 
+  async openExperience(packageUuid: string, entry: string): Promise<void> {
+    this.destroy(false)
+    const generation = ++this.openGeneration
+
+    this.packageUuid = packageUuid
+    this.experienceMode = true
+    this.container.innerHTML =
+      '<p class="question-bank-loading">Opening interactive OSCE experience…</p>'
+
+    try {
+      const record = await oscePackageRepository.get(packageUuid)
+      if (generation !== this.openGeneration) return
+      if (!record) throw new Error('OSCE package not found.')
+
+      const curriculumPackage = JSON.parse(
+        record.curriculumJson,
+      ) as OsceCurriculumPackage
+
+      if (
+        curriculumPackage.experience?.type !== 'html' ||
+        curriculumPackage.experience.entry !== entry
+      ) {
+        throw new Error('The requested HTML experience is not declared by this package.')
+      }
+
+      const assets = await osceAssetRepository.getForPackage(packageUuid)
+      if (generation !== this.openGeneration) return
+
+      this.clearAssetUrls()
+      for (const asset of assets) {
+        this.assetUrls.set(asset.path, URL.createObjectURL(asset.blob))
+      }
+
+      const entryAsset = assets.find((asset) => asset.path === entry)
+      if (!entryAsset) throw new Error('The HTML experience entry file is missing.')
+
+      const source = await entryAsset.blob.text()
+      if (generation !== this.openGeneration) return
+
+      const html = await this.prepareExperienceHtml(source, entry)
+      if (generation !== this.openGeneration) return
+
+      const frame = document.createElement('iframe')
+      frame.className = 'osce-experience-frame'
+      frame.title = curriculumPackage.packageName
+        ? `${curriculumPackage.packageName} interactive experience`
+        : 'Interactive OSCE experience'
+      frame.setAttribute('sandbox', 'allow-scripts')
+      frame.setAttribute('referrerpolicy', 'no-referrer')
+      this.experienceFrame = frame
+      frame.addEventListener(
+        'load',
+        () => this.sendExperienceTheme(),
+        { once: true },
+      )
+      window.addEventListener('clinical-crumbs-theme-change', this.onThemeChange)
+      frame.srcdoc = html
+
+      const shell = document.createElement('section')
+      shell.className = 'osce-experience-reader'
+
+      const toolbar = document.createElement('div')
+      toolbar.className = 'osce-experience-toolbar'
+
+      const back = document.createElement('button')
+      back.type = 'button'
+      back.className = 'secondary-button'
+      back.textContent = '← OSCE'
+      back.addEventListener('click', () => {
+        void this.goBack()
+      })
+
+      const label = document.createElement('span')
+      label.className = 'osce-experience-label'
+      label.textContent = 'INTERACTIVE EXPERIENCE'
+
+      toolbar.append(back, label)
+      shell.append(toolbar, frame)
+      this.container.replaceChildren(shell)
+    } catch (error) {
+      if (generation !== this.openGeneration) return
+      this.clearAssetUrls()
+
+      const shell = document.createElement('section')
+      shell.className = 'question-bank-reader'
+
+      const back = document.createElement('button')
+      back.className = 'secondary-button'
+      back.type = 'button'
+      back.textContent = '← OSCE'
+      back.addEventListener('click', () => {
+        void this.goBack()
+      })
+
+      const message = document.createElement('div')
+      message.className = 'question-bank-empty'
+
+      const heading = document.createElement('h2')
+      heading.textContent = 'Unable to open this experience'
+
+      const detail = document.createElement('p')
+      detail.textContent = error instanceof Error
+        ? error.message
+        : 'Unexpected error.'
+
+      message.append(heading, detail)
+      shell.append(back, message)
+      this.container.replaceChildren(shell)
+    }
+  }
+
+  private sendExperienceTheme(): void {
+    const frame = this.experienceFrame
+    if (!frame?.contentWindow) return
+
+    const root = document.documentElement
+    const styles = window.getComputedStyle(root)
+    const read = (name: string, fallback = '') =>
+      styles.getPropertyValue(name).trim() || fallback
+
+    const themeId = root.dataset.theme ?? ''
+    const mode = themeId.endsWith('-dark') ? 'dark' : 'light'
+
+    const tokens = {
+      bg: read('--page'),
+      paper: read('--surface', read('--page')),
+      ink: read('--text'),
+      muted: read('--text-muted', read('--text-secondary')),
+      accent: read('--accent'),
+      tint: read('--surface-raised', read('--surface')),
+      line: read('--border-strong', read('--border')),
+      radius: read('--radius-card', '4px'),
+      shadow: read('--card-shadow', 'none'),
+      fontHeading: read('--font-display'),
+      fontBody: read('--font-ui'),
+      fontMono: read('--font-mono'),
+    }
+
+    frame.contentWindow.postMessage(
+      { type: 'osce-theme', tokens, mode },
+      '*',
+    )
+  }
+
+  private resolveExperienceAsset(reference: string, basePath: string): string | null {
+    const value = reference.trim()
+    if (
+      !value ||
+      value.startsWith('#') ||
+      value.startsWith('data:') ||
+      value.startsWith('blob:') ||
+      value.startsWith('http:') ||
+      value.startsWith('https:') ||
+      value.startsWith('//') ||
+      value.startsWith('javascript:')
+    ) {
+      return null
+    }
+
+    try {
+      const base = new URL(
+        basePath,
+        'https://clinical-crumbs.invalid/',
+      )
+      const resolved = new URL(value, base)
+
+      if (resolved.origin !== 'https://clinical-crumbs.invalid') return null
+
+      const path = decodeURIComponent(resolved.pathname).replace(/^\/+/, '')
+      if (!path || path.split('/').some((part) => part === '..' || part === '.')) {
+        return null
+      }
+
+      return this.assetUrls.get(path) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  private async rewriteExperienceCss(
+    source: string,
+    cssPath: string,
+  ): Promise<string> {
+    const matches = [...source.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)]
+    let result = source
+
+    for (const match of matches) {
+      const original = match[0]
+      const reference = match[2].trim()
+      const resolved = this.resolveExperienceAsset(reference, cssPath)
+
+      if (resolved) {
+        result = result.replace(original, `url("${resolved}")`)
+      }
+    }
+
+    return result
+  }
+
+  private async prepareExperienceHtml(
+    source: string,
+    entry: string,
+  ): Promise<string> {
+    const parser = new DOMParser()
+    const parsed = parser.parseFromString(source, 'text/html')
+
+    if (!parsed.documentElement || !parsed.body) {
+      throw new Error('The experience file is not a valid HTML document.')
+    }
+
+    parsed.querySelectorAll('base, meta[http-equiv="refresh"]').forEach(
+      (element) => element.remove(),
+    )
+
+    // Remove nested browsing contexts and embedded objects from imported HTML.
+    parsed.querySelectorAll('iframe, frame, object, embed').forEach(
+      (element) => element.remove(),
+    )
+
+    for (const link of [...parsed.querySelectorAll('link[rel~="stylesheet"][href]')]) {
+      const href = link.getAttribute('href') ?? ''
+      const url = this.resolveExperienceAsset(href, entry)
+      const path = (() => {
+        try {
+          return decodeURIComponent(
+            new URL(href, `https://clinical-crumbs.invalid/${entry}`).pathname,
+          ).replace(/^\/+/, '')
+        } catch {
+          return ''
+        }
+      })()
+      const asset = this.assetUrls.get(path)
+
+      if (!url || !asset) {
+        link.remove()
+        continue
+      }
+
+      const cssBlob = this.experienceAssets.get(path)
+      if (!cssBlob) {
+        link.remove()
+        continue
+      }
+
+      const style = parsed.createElement('style')
+      style.textContent = await this.rewriteExperienceCss(
+        await cssBlob.text(),
+        path,
+      )
+      link.replaceWith(style)
+    }
+
+    // Resolve local script files to package-owned Blob URLs.
+    for (const script of [...parsed.querySelectorAll('script[src]')]) {
+      const src = script.getAttribute('src') ?? ''
+      const url = this.resolveExperienceAsset(src, entry)
+
+      if (!url) {
+        script.remove()
+        continue
+      }
+
+      script.setAttribute('src', url)
+    }
+
+    // Resolve local media, image and font references.
+    const resourceAttributes = [
+      ['img', 'src'],
+      ['source', 'src'],
+      ['video', 'src'],
+      ['video', 'poster'],
+      ['audio', 'src'],
+      ['track', 'src'],
+    ] as const
+
+    for (const [selector, attribute] of resourceAttributes) {
+      for (const element of [...parsed.querySelectorAll(`${selector}[${attribute}]`)]) {
+        const reference = element.getAttribute(attribute) ?? ''
+        const url = this.resolveExperienceAsset(reference, entry)
+        if (url) element.setAttribute(attribute, url)
+        else if (
+          !reference.startsWith('data:') &&
+          !reference.startsWith('blob:')
+        ) {
+          element.removeAttribute(attribute)
+        }
+      }
+    }
+
+    for (const element of [...parsed.querySelectorAll('[style]')]) {
+      const style = element.getAttribute('style') ?? ''
+      element.setAttribute(
+        'style',
+        await this.rewriteExperienceCss(style, entry),
+      )
+    }
+
+    for (const style of [...parsed.querySelectorAll('style')]) {
+      style.textContent = await this.rewriteExperienceCss(
+        style.textContent ?? '',
+        entry,
+      )
+    }
+
+    // Keep the imported experience self-contained and prevent network access.
+    const csp = parsed.createElement('meta')
+    csp.setAttribute('http-equiv', 'Content-Security-Policy')
+    csp.setAttribute(
+      'content',
+      [
+        "default-src 'none'",
+        "img-src blob: data:",
+        "style-src 'unsafe-inline' blob:",
+        "script-src 'unsafe-inline' blob:",
+        "font-src blob: data:",
+        "media-src blob: data:",
+        "connect-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-src 'none'",
+      ].join('; '),
+    )
+
+    if (!parsed.head) {
+      const head = parsed.createElement('head')
+      parsed.documentElement.insertBefore(head, parsed.body)
+    }
+    parsed.head.prepend(csp)
+
+    return '<!doctype html>\n' + parsed.documentElement.outerHTML
+  }
+
   async flushProgress(): Promise<void> {
+    if (this.experienceMode) return
+
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer)
       this.saveTimer = null
@@ -146,6 +486,9 @@ export class OsceReader {
 
   destroy(clear = true): void {
     this.openGeneration++
+    window.removeEventListener('clinical-crumbs-theme-change', this.onThemeChange)
+    this.experienceFrame = null
+    document.getElementById('osce-reader-keepalive')?.remove()
 
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer)
@@ -157,6 +500,7 @@ export class OsceReader {
 
     this.station = null
     this.progress = null
+    this.experienceMode = false
   }
 
   private progressOptions() {
@@ -182,6 +526,8 @@ export class OsceReader {
       URL.revokeObjectURL(url)
     }
     this.assetUrls.clear()
+
+    this.experienceAssets.clear()
   }
 
   private renderVisuals(station: OsceStation): string {

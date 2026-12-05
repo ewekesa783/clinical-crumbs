@@ -8,6 +8,8 @@ import {
 } from './question-bank-reconciliation'
 import { databasePromise } from '../sync/database'
 import { getAllLessonProgress } from '../question-bank/lesson-progress'
+import { validateOsceCurriculumPackage } from '../osce/archive-readers'
+import type { OsceAssetRecord, OsceManifest, OscePackageRecord } from '../osce/types'
 import type {
   QuestionBankFolder,
   QuestionBankPackage,
@@ -49,6 +51,28 @@ interface CurriculumPack {
   taxonomyNodes: TaxonomyNode[]
 }
 
+interface OscePackageManifestEntry {
+  uuid: string
+  packageId: string
+  packageVersion: string
+  packageName: string
+  originalFileName: string
+  importedAt: string
+  manifest: OsceManifest | null
+  archivePath: string
+  fileSizeBytes: number
+  sha256: string
+}
+
+interface OsceAssetManifestEntry {
+  packageUuid: string
+  path: string
+  mimeType: string
+  archivePath: string
+  fileSizeBytes: number
+  sha256: string
+}
+
 interface ContentManifest {
   contentVersion: string | number
   resources: Array<{
@@ -57,6 +81,13 @@ interface ContentManifest {
     fileSizeBytes: number
     sha256: string
   }>
+  oscePackages?: OscePackageManifestEntry[]
+  osceAssets?: OsceAssetManifestEntry[]
+}
+
+interface PreparedOsceContent {
+  packages: OscePackageRecord[]
+  assets: OsceAssetRecord[]
 }
 
 export interface StarterLibraryImportResult {
@@ -88,6 +119,280 @@ function compareContentVersions(left: unknown, right: unknown): number {
 
 const UUID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+const OSCE_ASSET_MIME_TYPES: Record<string, string> = {
+  html: 'text/html',
+  htm: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+}
+
+function canonicalizeContent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeContent)
+
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => [key, canonicalizeContent(entry)]),
+    )
+  }
+
+  return value
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const buffer = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(buffer).set(bytes)
+  const digest = await crypto.subtle.digest('SHA-256', buffer)
+
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+function validateOsceAssetPath(path: string, mimeType: string): void {
+  if (
+    !path ||
+    path.startsWith('/') ||
+    path.includes('\\\\') ||
+    path.split('/').some((part) => !part || part === '.' || part === '..') ||
+    (!path.startsWith('assets/') && !path.startsWith('experiences/'))
+  ) {
+    throw new Error(`The OSCE asset path is unsafe: ${path}`)
+  }
+
+  const extension = path.split('.').pop()?.toLowerCase() ?? ''
+  const expectedMimeType = OSCE_ASSET_MIME_TYPES[extension]
+
+  if (!expectedMimeType || mimeType !== expectedMimeType) {
+    throw new Error(`The OSCE asset type or MIME type is invalid: ${path}`)
+  }
+
+  if (
+    path.startsWith('experiences/') &&
+    !['html', 'htm', 'css', 'js', 'mjs'].includes(extension)
+  ) {
+    throw new Error(`Unsupported file type in OSCE experiences: ${path}`)
+  }
+}
+
+async function prepareOsceContent(
+  archive: JSZip,
+  manifest: ContentManifest,
+): Promise<PreparedOsceContent> {
+  const packageEntries = manifest.oscePackages ?? []
+  const assetEntries = manifest.osceAssets ?? []
+
+  if (!Array.isArray(packageEntries) || !Array.isArray(assetEntries)) {
+    throw new Error('The starter OSCE metadata is invalid.')
+  }
+
+  if (packageEntries.length === 0 && assetEntries.length > 0) {
+    throw new Error('OSCE assets were supplied without OSCE packages.')
+  }
+
+  if (packageEntries.length === 0) {
+    return { packages: [], assets: [] }
+  }
+
+  const packagesFile = archive.file('osce/packages.json')
+  const assetsFile = archive.file('osce/assets.json')
+
+  if (!packagesFile || !assetsFile) {
+    throw new Error('The starter library is missing OSCE package or asset metadata.')
+  }
+
+  const [packagesMetadataText, assetsMetadataText] = await Promise.all([
+    packagesFile.async('text'),
+    assetsFile.async('text'),
+  ])
+
+  const packagesMetadata: unknown = JSON.parse(packagesMetadataText)
+  const assetsMetadata: unknown = JSON.parse(assetsMetadataText)
+
+  if (
+    !Array.isArray(packagesMetadata) ||
+    !Array.isArray(assetsMetadata) ||
+    JSON.stringify(canonicalizeContent(packagesMetadata)) !==
+      JSON.stringify(canonicalizeContent(packageEntries)) ||
+    JSON.stringify(canonicalizeContent(assetsMetadata)) !==
+      JSON.stringify(canonicalizeContent(assetEntries))
+  ) {
+    throw new Error('The OSCE archive metadata does not match the content manifest.')
+  }
+
+  const packageUuids = new Set<string>()
+  const packageIdentities = new Set<string>()
+  const preparedPackages: OscePackageRecord[] = []
+
+  for (const entry of packageEntries) {
+    if (
+      !entry ||
+      !UUID_PATTERN.test(entry.uuid) ||
+      !entry.packageId?.trim() ||
+      !entry.packageVersion?.trim() ||
+      !entry.packageName?.trim() ||
+      !entry.originalFileName?.trim() ||
+      !entry.importedAt?.trim() ||
+      entry.archivePath !== `osce/packages/${entry.uuid}.json` ||
+      !Number.isInteger(entry.fileSizeBytes) ||
+      entry.fileSizeBytes < 1 ||
+      !/^[a-f0-9]{64}$/i.test(entry.sha256) ||
+      packageUuids.has(entry.uuid.toLowerCase())
+    ) {
+      throw new Error('The starter OSCE package metadata is invalid.')
+    }
+
+    const identity = `${entry.packageId}::${entry.packageVersion}`
+    if (packageIdentities.has(identity)) {
+      throw new Error(`Duplicate OSCE package identity: ${identity}`)
+    }
+
+    packageUuids.add(entry.uuid.toLowerCase())
+    packageIdentities.add(identity)
+
+    const archivedFile = archive.file(entry.archivePath)
+    if (!archivedFile) {
+      throw new Error(`Missing OSCE curriculum package: ${entry.packageName}`)
+    }
+
+    const bytes = await archivedFile.async('uint8array')
+    if (
+      bytes.byteLength !== entry.fileSizeBytes ||
+      (await sha256Hex(bytes)).toLowerCase() !== entry.sha256.toLowerCase()
+    ) {
+      throw new Error(`OSCE curriculum package integrity check failed: ${entry.packageName}`)
+    }
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    } catch {
+      throw new Error(`OSCE curriculum JSON is invalid: ${entry.packageName}`)
+    }
+
+    const curriculum = validateOsceCurriculumPackage(parsed)
+
+    if (
+      curriculum.packageId !== entry.packageId ||
+      curriculum.packageVersion !== entry.packageVersion ||
+      curriculum.packageName !== entry.packageName
+    ) {
+      throw new Error(`OSCE curriculum metadata does not match: ${entry.packageName}`)
+    }
+
+    let packageManifest: OsceManifest | null = null
+    if (entry.manifest !== null) {
+      const candidate = entry.manifest
+      if (
+        !candidate ||
+        candidate.packageId !== curriculum.packageId ||
+        candidate.packageVersion !== curriculum.packageVersion ||
+        candidate.format !== curriculum.format ||
+        candidate.formatVersion !== curriculum.formatVersion ||
+        !candidate.entry?.trim() ||
+        candidate.entry.startsWith('/') ||
+        candidate.entry.includes('\\\\') ||
+        candidate.entry.split('/').some(
+          (part) => !part || part === '.' || part === '..',
+        )
+      ) {
+        throw new Error(`OSCE ZIP manifest metadata is invalid: ${entry.packageName}`)
+      }
+      packageManifest = candidate
+    }
+
+    preparedPackages.push({
+      uuid: entry.uuid,
+      packageId: entry.packageId,
+      packageVersion: entry.packageVersion,
+      packageName: entry.packageName,
+      originalFileName: entry.originalFileName,
+      curriculumJson: JSON.stringify(curriculum),
+      manifest: packageManifest,
+      importedAt: entry.importedAt,
+    })
+  }
+
+  const assetPaths = new Set<string>()
+  const assetCounts = new Map<string, number>()
+  const assetTotals = new Map<string, number>()
+  const preparedAssets: OsceAssetRecord[] = []
+
+  for (const entry of assetEntries) {
+    if (
+      !entry ||
+      !UUID_PATTERN.test(entry.packageUuid) ||
+      !packageUuids.has(entry.packageUuid.toLowerCase()) ||
+      typeof entry.path !== 'string' ||
+      typeof entry.mimeType !== 'string' ||
+      entry.archivePath !== `osce/assets/${entry.packageUuid}/${entry.path}` ||
+      !Number.isInteger(entry.fileSizeBytes) ||
+      entry.fileSizeBytes < 1 ||
+      entry.fileSizeBytes > 8 * 1024 * 1024 ||
+      !/^[a-f0-9]{64}$/i.test(entry.sha256)
+    ) {
+      throw new Error('The starter OSCE asset metadata is invalid.')
+    }
+
+    validateOsceAssetPath(entry.path, entry.mimeType)
+
+    const assetKey = `${entry.packageUuid.toLowerCase()}::${entry.path}`
+    if (assetPaths.has(assetKey)) {
+      throw new Error(`Duplicate OSCE asset path: ${entry.path}`)
+    }
+    assetPaths.add(assetKey)
+
+    const count = (assetCounts.get(entry.packageUuid) ?? 0) + 1
+    const total = (assetTotals.get(entry.packageUuid) ?? 0) + entry.fileSizeBytes
+    if (count > 40 || total > 30 * 1024 * 1024) {
+      throw new Error(`OSCE package asset limits exceeded: ${entry.packageUuid}`)
+    }
+    assetCounts.set(entry.packageUuid, count)
+    assetTotals.set(entry.packageUuid, total)
+
+    const archivedFile = archive.file(entry.archivePath)
+    if (!archivedFile) {
+      throw new Error(`Missing OSCE asset: ${entry.path}`)
+    }
+
+    const bytes = await archivedFile.async('uint8array')
+    if (
+      bytes.byteLength !== entry.fileSizeBytes ||
+      (await sha256Hex(bytes)).toLowerCase() !== entry.sha256.toLowerCase()
+    ) {
+      throw new Error(`OSCE asset integrity check failed: ${entry.path}`)
+    }
+
+    const blobBuffer = new ArrayBuffer(bytes.byteLength)
+    new Uint8Array(blobBuffer).set(bytes)
+    const blob = new Blob([blobBuffer], { type: entry.mimeType })
+    preparedAssets.push({
+      key: `${entry.packageUuid}::${entry.path}`,
+      packageUuid: entry.packageUuid,
+      path: entry.path,
+      blob,
+      mimeType: entry.mimeType,
+    })
+  }
+
+  return {
+    packages: preparedPackages,
+    assets: preparedAssets,
+  }
+}
 
 function validateQuestionBankFolders(
   folders: QuestionBankFolder[],
@@ -331,6 +636,7 @@ async function installStarterLibraryFromArchiveUnlocked(
   }
 
   const questionBank = await prepareQuestionBank(archive)
+  const preparedOsce = await prepareOsceContent(archive, manifest)
   const db = await databasePromise
   const installed = await db.get('library_meta', 'starterContentVersion')
 
@@ -358,6 +664,62 @@ async function installStarterLibraryFromArchiveUnlocked(
     db.getAll('question_bank_packages'),
   ])
 
+  const [installedOscePackages, installedOsceAssets] = await Promise.all([
+    db.getAll('osce_packages'),
+    db.getAll('osce_assets'),
+  ])
+
+  const installedOsceByIdentity = new Map(
+    installedOscePackages.map((record) => [
+      `${record.packageId}::${record.packageVersion}`,
+      record,
+    ]),
+  )
+  const installedOsceByUuid = new Map(
+    installedOscePackages.map((record) => [record.uuid.toLowerCase(), record]),
+  )
+
+  const osceUuidMap = new Map<string, string>()
+  const oscePackagesToWrite: OscePackageRecord[] = []
+
+  for (const incoming of preparedOsce.packages) {
+    const identity = `${incoming.packageId}::${incoming.packageVersion}`
+    const existingByIdentity = installedOsceByIdentity.get(identity)
+    const existingByUuid = installedOsceByUuid.get(incoming.uuid.toLowerCase())
+
+    if (!existingByIdentity && existingByUuid && (
+      existingByUuid.packageId !== incoming.packageId ||
+      existingByUuid.packageVersion !== incoming.packageVersion
+    )) {
+      throw new Error(
+        `OSCE package UUID conflicts with an installed package: ${incoming.packageName}`,
+      )
+    }
+
+    const retainedUuid = existingByIdentity?.uuid ?? incoming.uuid
+    osceUuidMap.set(incoming.uuid.toLowerCase(), retainedUuid)
+    oscePackagesToWrite.push({ ...incoming, uuid: retainedUuid })
+  }
+
+  const osceAssetsToWrite: OsceAssetRecord[] = preparedOsce.assets.map(
+    (asset) => {
+      const retainedUuid = osceUuidMap.get(asset.packageUuid.toLowerCase())
+      if (!retainedUuid) {
+        throw new Error(`OSCE asset has no matching package: ${asset.path}`)
+      }
+
+      return {
+        ...asset,
+        key: `${retainedUuid}::${asset.path}`,
+        packageUuid: retainedUuid,
+      }
+    },
+  )
+
+  const incomingOscePackageUuids = new Set(
+    oscePackagesToWrite.map((record) => record.uuid),
+  )
+
   const questionBankPlan = createQuestionBankReconciliationPlan(
     installedFolders.map((folder) => ({
       ...folder,
@@ -381,6 +743,12 @@ async function installStarterLibraryFromArchiveUnlocked(
     const foldersByUuid = new Map(installedFolders.map((record) => [record.uuid, record]))
     const sessionsByUuid = new Map(installedSessions.map((record) => [record.uuid, record]))
     const packagesByUuid = new Map(installedPackages.map((record) => [record.uuid, record]))
+    const oscePackagesByIdentity = new Map(
+      installedOscePackages.map((record) => [
+        `${record.packageId}::${record.packageVersion}`,
+        record,
+      ]),
+    )
 
     const taxonomyComplete = curriculum.taxonomyNodes.every((node) => {
       const record = nodesByUuid.get(node.uuid)
@@ -442,12 +810,61 @@ async function installStarterLibraryFromArchiveUnlocked(
       )
     })
 
+    const oscePackagesComplete = oscePackagesToWrite.every((incoming) => {
+      const record = oscePackagesByIdentity.get(
+        `${incoming.packageId}::${incoming.packageVersion}`,
+      )
+      if (!record) return false
+
+      let curriculumMatches = false
+      try {
+        curriculumMatches =
+          JSON.stringify(canonicalizeContent(JSON.parse(record.curriculumJson))) ===
+          JSON.stringify(canonicalizeContent(JSON.parse(incoming.curriculumJson)))
+      } catch {
+        curriculumMatches = false
+      }
+
+      return (
+        record.packageName === incoming.packageName &&
+        record.originalFileName === incoming.originalFileName &&
+        JSON.stringify(canonicalizeContent(record.manifest)) ===
+          JSON.stringify(canonicalizeContent(incoming.manifest)) &&
+        curriculumMatches
+      )
+    })
+
+    const expectedOsceAssetsByKey = new Map(
+      osceAssetsToWrite.map((asset) => [asset.key, asset]),
+    )
+    const installedAssetsForIncomingPackages = installedOsceAssets.filter(
+      (asset) => incomingOscePackageUuids.has(asset.packageUuid),
+    )
+    const osceAssetsComplete =
+      installedAssetsForIncomingPackages.length === osceAssetsToWrite.length &&
+      osceAssetsToWrite.every((incoming) => {
+        const record = expectedOsceAssetsByKey.get(incoming.key)
+        const installedAsset = installedAssetsForIncomingPackages.find(
+          (candidate) => candidate.key === incoming.key,
+        )
+        return Boolean(
+          record &&
+          installedAsset &&
+          installedAsset.path === record.path &&
+          installedAsset.mimeType === record.mimeType &&
+          installedAsset.blob instanceof Blob &&
+          installedAsset.blob.size === record.blob.size
+        )
+      })
+
     if (
       taxonomyComplete &&
       resourcesComplete &&
       foldersComplete &&
       sessionsComplete &&
       packagesComplete &&
+      oscePackagesComplete &&
+      osceAssetsComplete &&
       !questionBankPlan.changed &&
       !hasStarterResourceReplacements(installedResources, resources)
     ) {
@@ -523,6 +940,8 @@ async function installStarterLibraryFromArchiveUnlocked(
       'question_bank_sessions',
       'question_bank_packages',
       'question_bank_progress',
+      'osce_packages',
+      'osce_assets',
       'library_meta',
     ],
     'readwrite',
@@ -536,6 +955,8 @@ async function installStarterLibraryFromArchiveUnlocked(
   const sessionStore = transaction.objectStore('question_bank_sessions')
   const packageStore = transaction.objectStore('question_bank_packages')
   const progressStore = transaction.objectStore('question_bank_progress')
+  const oscePackageStore = transaction.objectStore('osce_packages')
+  const osceAssetStore = transaction.objectStore('osce_assets')
   const metaStore = transaction.objectStore('library_meta')
 
   type BookmarkRecord = {
@@ -685,6 +1106,10 @@ async function installStarterLibraryFromArchiveUnlocked(
     return [sessionStore.put({ ...session, folderUuid })]
   })
 
+  const existingAssetsForIncomingPackages = installedOsceAssets.filter(
+    (asset) => incomingOscePackageUuids.has(asset.packageUuid),
+  )
+
   await Promise.all([
     ...curriculum.taxonomyNodes.map((node) => taxonomyStore.put(node)),
     ...preparedResources.map((resource) => resourceStore.put(resource)),
@@ -722,6 +1147,11 @@ async function installStarterLibraryFromArchiveUnlocked(
       packageStore.delete(uuid),
     ),
     ...progressWrites,
+    ...oscePackagesToWrite.map((record) => oscePackageStore.put(record)),
+    ...existingAssetsForIncomingPackages.map((asset) =>
+      osceAssetStore.delete(asset.key),
+    ),
+    ...osceAssetsToWrite.map((asset) => osceAssetStore.put(asset)),
     ...questionBankPlan.folderUuidsToDelete.map((uuid) =>
       folderStore.delete(uuid),
     ),

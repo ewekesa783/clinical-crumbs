@@ -1,4 +1,6 @@
 import { PUBLISHED_TAXONOMY_UUIDS } from './published-taxonomy'
+import { isHighlightPayload, payloadToHighlight } from './highlight-sync'
+import { isHistoryPayload, mergeRemoteHistory } from './reading-history-sync'
 import { databasePromise } from './database'
 import {
   SUPPORTED_ENTITY_TYPES,
@@ -63,6 +65,16 @@ interface LocalSyncTombstone {
 const RECORDS = 'sync_records'
 const TOMBSTONES = 'sync_tombstones'
 
+function notifyLocalChange(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('clinical-crumbs:local-change'))
+    }
+  } catch {
+    /* non-DOM environment */
+  }
+}
+
 function recordKey(type: string, uuid: string): string {
   return `${type}:${uuid}`
 }
@@ -83,6 +95,9 @@ function isValidPayload(
   if (payload.schemaVersion !== 1 || typeof payload.uuid !== 'string') {
     return false
   }
+
+  if (entityType === 'highlight') return isHighlightPayload(payload)
+  if (entityType === 'reading_history') return isHistoryPayload(payload)
 
   if (entityType === 'personal_note') {
     return (
@@ -187,6 +202,7 @@ export class IndexedDbLocalSyncDataSource {
 
     await store.put(next)
     await transaction.done
+    notifyLocalChange()
     return next
   }
 
@@ -313,6 +329,7 @@ export class IndexedDbLocalSyncDataSource {
     await taxonomy.put(savedNode)
     await records.put(next)
     await transaction.done
+    notifyLocalChange()
     return savedNode
   }
 
@@ -425,6 +442,7 @@ export class IndexedDbLocalSyncDataSource {
     } satisfies LocalSyncTombstone)
 
     await transaction.done
+    notifyLocalChange()
   }
 
   async getPendingRecords(): Promise<PendingSyncRecord[]> {
@@ -446,6 +464,8 @@ export class IndexedDbLocalSyncDataSource {
           personal_note: 3,
           bookmark: 4,
           history: 5,
+          highlight: 6,
+          reading_history: 7,
         }
 
         const orderDifference =
@@ -501,12 +521,14 @@ export class IndexedDbLocalSyncDataSource {
 
     const database = await databasePromise
     const transaction = database.transaction(
-      [RECORDS, TOMBSTONES, 'taxonomy_nodes'],
+      [RECORDS, TOMBSTONES, 'taxonomy_nodes', 'highlights', 'reading_history'],
       'readwrite',
     )
     const recordsStore = transaction.objectStore(RECORDS)
     const tombstonesStore = transaction.objectStore(TOMBSTONES)
     const taxonomyStore = transaction.objectStore('taxonomy_nodes')
+    const highlightsStore = transaction.objectStore('highlights')
+    const historyStore = transaction.objectStore('reading_history')
 
     const localRecords = new Map<string, LocalSyncRecord>(
       (await recordsStore.getAll() as LocalSyncRecord[]).map((item) => [item.key, item]),
@@ -544,6 +566,19 @@ export class IndexedDbLocalSyncDataSource {
         }
 
         if (local?.isDirty) {
+          // Re-created here (never uploaded from this device) after it was
+          // deleted elsewhere: keep the new copy and replace the deletion.
+          if (local.serverVersion === null) {
+            const adopted: LocalSyncRecord = {
+              ...local,
+              serverVersion: remote.serverVersion,
+              remoteId: remote.id,
+            }
+            await recordsStore.put(adopted)
+            localRecords.set(key, adopted)
+            result.unchanged++
+            continue
+          }
           recordConflict('local record has unsynced changes')
           continue
         }
@@ -589,6 +624,14 @@ export class IndexedDbLocalSyncDataSource {
           if (!PUBLISHED_TAXONOMY_UUIDS.has(remote.entityUuid)) {
             await taxonomyStore.delete(remote.entityUuid)
           }
+        }
+
+        if (remote.entityType === 'highlight') {
+          await highlightsStore.delete(remote.entityUuid)
+        }
+
+        if (remote.entityType === 'reading_history') {
+          await historyStore.delete(remote.entityUuid)
         }
 
         result.applied++
@@ -641,12 +684,48 @@ export class IndexedDbLocalSyncDataSource {
 
       if (local) {
         if (local.isDirty) {
-          if (local.serverVersion === remote.serverVersion) {
+          // We already know this version (or a newer one): nothing to merge.
+          if (
+            local.serverVersion !== null &&
+            local.serverVersion >= remote.serverVersion
+          ) {
             result.unchanged++
-          } else {
-            recordConflict('remote version differs from an unsynced local record')
+            continue
           }
-          continue
+
+          // A record that was never uploaded from here, or a highlight edited
+          // on two devices: the newer edit wins instead of sticking as a
+          // permanent conflict.
+          const neverUploaded = local.serverVersion === null
+          // Highlights and reading history: the most recent edit wins.
+          const isHighlight =
+            remote.entityType === 'highlight' ||
+            remote.entityType === 'reading_history'
+          const stampField =
+            remote.entityType === 'reading_history' ? 'lastOpenedAt' : 'updatedAt'
+
+          if (!neverUploaded && !isHighlight) {
+            recordConflict('remote version differs from an unsynced local record')
+            continue
+          }
+
+          const localIsNewer = isHighlight
+            ? (Number(local.payload[stampField]) || 0) >=
+              (Number(remote.payload[stampField]) || 0)
+            : true
+
+          if (localIsNewer) {
+            const adopted: LocalSyncRecord = {
+              ...local,
+              serverVersion: remote.serverVersion,
+              remoteId: remote.id,
+            }
+            await recordsStore.put(adopted)
+            localRecords.set(key, adopted)
+            result.unchanged++
+            continue
+          }
+          // The remote highlight is newer: fall through and take it.
         }
 
         if ((local.serverVersion ?? 0) >= remote.serverVersion) {
@@ -701,11 +780,31 @@ export class IndexedDbLocalSyncDataSource {
         await taxonomyStore.put(structuredClone(remote.payload))
       }
 
+      if (remote.entityType === 'highlight') {
+        await highlightsStore.put(payloadToHighlight(remote.payload))
+      }
+
+      if (remote.entityType === 'reading_history') {
+        const existingEntry = await historyStore.get(remote.entityUuid)
+        const merged = mergeRemoteHistory(remote.payload, existingEntry)
+        if (merged) await historyStore.put(merged)
+      }
+
       localRecords.set(key, next)
       result.applied++
     }
 
     await transaction.done
+
+    // Bridge: notify feature stores so they can re-read their own persisted data
+    if (result.applied > 0 && typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent('clinical-crumbs:sync-applied', {
+          detail: { applied: result.applied },
+        }))
+      } catch { /* non-DOM environment */ }
+    }
+
     return result
   }
 
@@ -805,6 +904,18 @@ export class IndexedDbLocalSyncDataSource {
     await transaction.done
     return true
   }
+}
+
+export async function clearLocalSyncTombstone(
+  entityType: SyncEntityType,
+  entityUuid: string,
+): Promise<void> {
+  const database = await databasePromise
+  const transaction = database.transaction([RECORDS, TOMBSTONES], 'readwrite')
+  const key = recordKey(entityType, entityUuid)
+  await transaction.objectStore(RECORDS).delete(key)
+  await transaction.objectStore(TOMBSTONES).delete(key)
+  await transaction.done
 }
 
 export const localSync = new IndexedDbLocalSyncDataSource()

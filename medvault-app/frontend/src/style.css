@@ -4859,6 +4859,125 @@ html:not(.is-android-app) .theme-choice-copy strong {
   display: none;
 }
 
+.resume {
+  position: relative;
+  order: 1;
+  min-height: 222px;
+  margin: 0;
+  padding: 16px 18px;
+  overflow: hidden;
+  border: 1.5px solid var(--home-ink);
+  border-radius: 4px;
+  background: var(--home-card);
+  color: var(--home-ink);
+  box-shadow: 4px 4px 0 var(--home-shadow);
+}
+
+.resume .diagram {
+  position: absolute;
+  top: 44px;
+  right: 14px;
+  width: 130px;
+  height: 120px;
+  overflow: visible;
+}
+
+.resume .diagram .box {
+  fill: none;
+  stroke: var(--home-muted);
+  stroke-width: 1.5;
+}
+
+.resume .diagram .box.hot {
+  fill: var(--home-accent);
+  stroke: var(--home-accent);
+}
+
+.resume .diagram .link {
+  fill: none;
+  stroke: var(--home-muted);
+  stroke-width: 1.5;
+}
+
+.resume .tag-red {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  color: var(--home-accent-text);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .1em;
+}
+
+.resume h2 {
+  position: relative;
+  z-index: 1;
+  max-width: 72%;
+  margin: 15px 0 0;
+  color: var(--home-ink);
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 38px;
+  font-weight: 400;
+  letter-spacing: -.035em;
+  line-height: 1.02;
+  overflow-wrap: anywhere;
+}
+
+.resume .kind {
+  position: relative;
+  z-index: 1;
+  margin-top: 5px;
+  color: var(--home-muted);
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 12px;
+}
+
+.resume .actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  margin-top: 15px;
+}
+
+.resume .btn {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border: 1.5px solid var(--home-btn-bg);
+  border-radius: 3px;
+  font-family: 'IBM Plex Sans', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.resume .btn-solid {
+  background: var(--home-btn-bg);
+  color: var(--home-btn-fg);
+}
+
+.resume .btn-solid:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+.resume .stroke-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+
 /* Clinical Crumbs — mobile dashboard shell and reference Home */
 .mobile-bottom-nav,
 .mobile-search-toggle {
@@ -5067,124 +5186,6 @@ html:not(.is-android-app) .theme-choice-copy strong {
     font-family: 'IBM Plex Sans', sans-serif;
     font-size: 15px;
     line-height: 1.45;
-  }
-
-  .resume {
-    position: relative;
-    order: 1;
-    min-height: 222px;
-    margin: 0;
-    padding: 16px 18px;
-    overflow: hidden;
-    border: 1.5px solid var(--home-ink);
-    border-radius: 4px;
-    background: var(--home-card);
-    color: var(--home-ink);
-    box-shadow: 4px 4px 0 var(--home-shadow);
-  }
-
-  .resume .diagram {
-    position: absolute;
-    top: 44px;
-    right: 14px;
-    width: 130px;
-    height: 120px;
-    overflow: visible;
-  }
-
-  .resume .diagram .box {
-    fill: none;
-    stroke: var(--home-muted);
-    stroke-width: 1.5;
-  }
-
-  .resume .diagram .box.hot {
-    fill: var(--home-accent);
-    stroke: var(--home-accent);
-  }
-
-  .resume .diagram .link {
-    fill: none;
-    stroke: var(--home-muted);
-    stroke-width: 1.5;
-  }
-
-  .resume .tag-red {
-    position: relative;
-    z-index: 1;
-    display: inline-block;
-    color: var(--home-accent-text);
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: .1em;
-  }
-
-  .resume h2 {
-    position: relative;
-    z-index: 1;
-    max-width: 72%;
-    margin: 15px 0 0;
-    color: var(--home-ink);
-    font-family: 'Newsreader', Georgia, serif;
-    font-size: 38px;
-    font-weight: 400;
-    letter-spacing: -.035em;
-    line-height: 1.02;
-    overflow-wrap: anywhere;
-  }
-
-  .resume .kind {
-    position: relative;
-    z-index: 1;
-    margin-top: 5px;
-    color: var(--home-muted);
-    font-family: 'IBM Plex Sans', sans-serif;
-    font-size: 12px;
-  }
-
-  .resume .actions {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    margin-top: 15px;
-  }
-
-  .resume .btn {
-    display: inline-flex;
-    min-height: 38px;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 10px 13px;
-    border: 1.5px solid var(--home-btn-bg);
-    border-radius: 3px;
-    font-family: 'IBM Plex Sans', sans-serif;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .resume .btn-solid {
-    background: var(--home-btn-bg);
-    color: var(--home-btn-fg);
-  }
-
-  .resume .btn-solid:disabled {
-    cursor: default;
-    opacity: .5;
-  }
-
-  .resume .stroke-icon {
-    width: 16px;
-    height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
 
   .section-head {
@@ -7343,3 +7344,1548 @@ html:not(.is-android-app) .theme-choice-copy strong {
     font-size: 17px;
   }
 }
+
+
+/* OSCE imported HTML experience — preserve the package's own visual design */
+.app-shell.osce-reader-active .osce-experience-reader {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--page);
+}
+
+.app-shell.osce-reader-active .osce-experience-toolbar {
+  z-index: 2;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--page);
+}
+
+.app-shell.osce-reader-active .osce-experience-label {
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+
+.app-shell.osce-reader-active .osce-experience-frame {
+  display: block;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+
+@media (max-width: 600px) {
+  .app-shell.osce-reader-active .osce-experience-toolbar {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+}
+
+
+/* ANDROID HOME: three compact destinations */
+.is-android-app .android-home-panel[hidden] {
+  display: none !important;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="home"] .welcome-section {
+  margin-bottom: 16px;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="home"] .welcome-section h1 {
+  font-size: clamp(36px, 9vw, 48px);
+}
+
+.is-android-app .android-home-panel[data-android-home-view="home"] .welcome-subtitle {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="home"] .dashboard-grid-top {
+  width: 100%;
+  margin-top: 0;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="home"] .dashboard-grid-top .resume-card {
+  flex: 1 1 100%;
+  max-width: none;
+  min-height: 280px;
+  padding: 26px;
+}
+
+.is-android-app .android-bookmarks-shortcut {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 0 15px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.is-android-app .android-bookmarks-shortcut [data-bookmark-count] {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.is-android-app .android-bookmarks-shortcut > span:last-child {
+  color: var(--text-muted);
+}
+
+.is-android-app .android-bookmarks-shortcut:active {
+  background: var(--surface-hover);
+}
+
+.is-android-app .android-home-switcher {
+  position: fixed;
+  z-index: 90;
+  right: auto;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  left: 50%;
+  display: flex;
+  width: max-content;
+  max-width: calc(100vw - 36px);
+  align-items: center;
+  gap: 3px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .16);
+  transform: translateX(-50%);
+}
+
+.is-android-app .android-home-switcher button {
+  min-width: 76px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.is-android-app .android-home-switcher button.is-active {
+  background: var(--active-nav);
+  color: var(--text-primary);
+}
+
+.is-android-app .android-home-panel-heading {
+  margin: 4px 0 18px;
+}
+
+.is-android-app .android-home-panel-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display, 'Fraunces', serif);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -.04em;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="recent"] .reading-history-page {
+  width: 100%;
+  min-height: 120px;
+  padding: 18px;
+}
+
+.is-android-app .android-home-panel[data-android-home-view="question"] [data-question-bank-dashboard] {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 420px) {
+  .is-android-app .android-home-switcher {
+    bottom: calc(14px + env(safe-area-inset-bottom));
+  }
+
+  .is-android-app .android-home-switcher button {
+    min-width: 70px;
+    padding-inline: 11px;
+  }
+
+  .is-android-app .android-home-panel[data-android-home-view="home"] .dashboard-grid-top .resume-card {
+    min-height: 260px;
+    padding: 22px;
+  }
+}
+
+
+/* ANDROID HOME: bookmarks list and animated icon navigation refinement */
+.is-android-app .android-bookmarks-section {
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+}
+
+.is-android-app .android-bookmarks-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.is-android-app .android-bookmarks-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display, 'Fraunces', serif);
+  font-size: 21px;
+  font-weight: 500;
+}
+
+.is-android-app .android-bookmarks-heading > span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.is-android-app .android-bookmarks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.is-android-app .android-bookmarks-list .item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 54px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: left;
+}
+
+.is-android-app .android-bookmarks-list .item .ribbon {
+  width: 12px;
+  height: 18px;
+  color: var(--text-muted);
+}
+
+.is-android-app .android-bookmarks-list .item .type {
+  display: none;
+}
+
+.is-android-app .android-bookmarks-list .item .name {
+  grid-column: 2;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-android-app .android-bookmarks-list .item::after {
+  content: '›';
+  grid-column: 3;
+  color: var(--text-muted);
+  font-size: 20px;
+}
+
+.is-android-app .android-bookmarks-list .item:active {
+  background: var(--surface-hover);
+}
+
+.is-android-app .android-home-switcher {
+  --active-index: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 224px;
+  min-height: 54px;
+  gap: 2px;
+  padding: 5px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.is-android-app .android-home-indicator {
+  position: absolute;
+  z-index: 0;
+  top: 5px;
+  bottom: 5px;
+  left: 5px;
+  width: calc((100% - 14px) / 3);
+  border-radius: 999px;
+  background: var(--active-nav);
+  transform: translateX(calc(var(--active-index) * 100%));
+  transition: transform 320ms cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
+}
+
+.is-android-app .android-home-switcher button {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  transition: color 220ms ease;
+}
+
+.is-android-app .android-home-switcher button svg {
+  flex: 0 0 21px;
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.is-android-app .android-home-switcher button span {
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width 260ms ease, opacity 180ms ease;
+}
+
+.is-android-app .android-home-switcher button.is-active {
+  color: var(--text-primary);
+}
+
+.is-android-app .android-home-switcher button.is-active span {
+  max-width: 76px;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-android-app .android-home-indicator,
+  .is-android-app .android-home-switcher button,
+  .is-android-app .android-home-switcher button span {
+    transition: none !important;
+  }
+}
+
+/* ANDROID HOME: final active navigation state */
+.is-android-app .android-home-switcher {
+  width: 260px;
+}
+
+.is-android-app .android-home-switcher button {
+  gap: 4px;
+  padding-inline: 4px;
+  background: transparent;
+}
+
+.is-android-app .android-home-switcher button.is-active {
+  background: transparent;
+  color: var(--text);
+}
+
+.is-android-app .android-home-switcher button svg {
+  flex-basis: 19px;
+  width: 19px;
+  height: 19px;
+}
+
+.is-android-app .android-home-switcher button span {
+  font-size: 11px;
+}
+
+.is-android-app .android-home-switcher button.is-active span {
+  max-width: 60px;
+}
+
+
+/* ANDROID HOME: quiet bookmark rows and full-list action */
+.is-android-app .android-bookmarks-section {
+  padding: 20px 22px;
+}
+
+.is-android-app .android-bookmarks-heading {
+  margin-bottom: 12px;
+}
+
+.is-android-app .android-bookmarks-heading h2 {
+  font-size: 22px;
+}
+
+.is-android-app .android-bookmarks-list {
+  gap: 0;
+}
+
+.is-android-app .android-bookmarks-list .item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 56px;
+  padding: 11px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  gap: 12px;
+}
+
+.is-android-app .android-bookmarks-list .item .ribbon,
+.is-android-app .android-bookmarks-list .item::after {
+  display: none;
+}
+
+.is-android-app .android-bookmarks-list .item .name {
+  grid-column: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.is-android-app .android-bookmarks-list .item .type {
+  display: block;
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+}
+
+.is-android-app .android-bookmarks-list .item:active {
+  background: transparent;
+  opacity: .72;
+}
+
+.is-android-app .android-bookmarks-view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 17px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.is-android-app .android-bookmarks-view-all span {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.is-android-app .android-bookmarks-view-all:active {
+  opacity: .65;
+}
+
+
+/* ANDROID HOME: fixed viewport with independently scrollable destinations */
+.is-android-app .android-home-shell {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ANDROID HOME: stable tab contents and separate search island */
+.is-android-app .android-home-switcher {
+  left: calc(50% - 160px);
+  right: auto;
+  width: 260px;
+  transform: none;
+}
+
+.is-android-app .android-home-switcher button {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.is-android-app .android-home-switcher button svg {
+  position: absolute;
+  top: 50%;
+  left: 18px;
+  flex: none;
+  transform: translateY(-50%);
+  transition: left 280ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.is-android-app .android-home-switcher button.is-active svg {
+  left: 10px;
+}
+
+.is-android-app .android-home-switcher button span {
+  position: absolute;
+  top: 50%;
+  left: 38px;
+  max-width: none;
+  overflow: visible;
+  opacity: 0;
+  transform: translate(5px, calc(-50% + 2px));
+  transition:
+    opacity 200ms ease,
+    transform 260ms cubic-bezier(.22, 1, .36, 1);
+  pointer-events: none;
+}
+
+.is-android-app .android-home-switcher button.is-active span {
+  max-width: none;
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+.is-android-app .mobile-search-toggle {
+  position: fixed;
+  z-index: 91;
+  top: auto;
+  right: auto;
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  left: calc(50% + 110px);
+  display: grid;
+  width: 50px;
+  height: 50px;
+  min-width: 50px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .16);
+  transform: none;
+}
+
+.is-android-app .mobile-search-toggle:active {
+  background: var(--surface-hover);
+}
+
+.is-android-app[data-mobile-search-mode="hidden"] .mobile-search-toggle,
+.is-android-app[data-mobile-search-mode="viewer"] .mobile-search-toggle {
+  display: none;
+}
+
+@media (max-width: 359px) {
+  .is-android-app .android-home-switcher {
+    left: 12px;
+    width: calc(100vw - 82px);
+  }
+
+  .is-android-app .mobile-search-toggle {
+    right: 12px;
+    left: auto;
+  }
+
+  .is-android-app .android-home-switcher button span {
+    left: 32px;
+    font-size: 10px;
+  }
+}
+
+
+/* ANDROID ONLY: bookmark deletion controls */
+.is-android-app .android-bookmarks-heading { align-items: center; }
+
+.is-android-app .android-bookmarks-clear,
+.is-android-app .android-bookmarks-clear-all,
+.is-android-app .android-bookmark-remove {
+  display: inline-grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.is-android-app .android-bookmarks-clear:active,
+.is-android-app .android-bookmarks-clear-all:active,
+.is-android-app .android-bookmark-remove:active {
+  background: var(--surface-hover);
+}
+
+.is-android-app .android-bookmarks-clear-all {
+  display: inline-flex;
+  width: auto;
+  height: 36px;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.is-android-app .android-bookmark-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.is-android-app .android-bookmark-entry {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+}
+
+.is-android-app .android-bookmark-entry .reading-history-entry {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+}
+
+.is-android-app .android-bookmark-remove { margin-left: 6px; }
+
+/* ANDROID ONLY: notification bell takes the former topbar search position */
+.is-android-app .notification-button {
+  right: 62px;
+}
+
+/* ANDROID ONLY: reclaim vertical space on Practice and inset its active tab label */
+.is-android-app .dashboard-content:has(.android-home-panel[data-android-home-view="question"]:not([hidden])) {
+  padding-top: calc(44px + env(safe-area-inset-top));
+}
+
+.is-android-app .android-home-panel[data-android-home-view="question"] [data-question-bank-dashboard] .question-bank-dashboard-section {
+  margin-top: 0;
+}
+
+.is-android-app .android-home-switcher button.is-active span {
+  left: 34px;
+  right: 7px;
+  text-align: center;
+}
+
+/* ANDROID ONLY: tighten the gap below the Bookmarks heading */
+.is-android-app .android-bookmarks-heading {
+  margin-bottom: 8px;
+}
+
+
+/* ANDROID ONLY: clear the Practice heading and reclaim space before Statistics */
+@media (max-width: 760px) {
+  .is-android-app .android-home-panel[data-android-home-view="question"] [data-question-bank-dashboard] .question-bank-dashboard-aside {
+    margin-top: 16px;
+  }
+}
+
+/* ANDROID THEME ADAPTATION — OSCE, Question of the Day, Bookmarks */
+
+/* OSCE reader: remove the fixed light palette from the shared reader styles. */
+.is-android-app .app-shell.osce-reader-active .osce-reader,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-header {
+  background: var(--page);
+  color: var(--text);
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-header,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-header h1,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-lesson-page > h2,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-lesson-body,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-lesson-body h3,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-section,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-section h2,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-section h3,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-checklist-item,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-checklist-item span,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-hidden-item,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-examiner-question {
+  color: var(--text);
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-header {
+  border-bottom-color: var(--border);
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-header .eyebrow,
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-lesson-page > .eyebrow,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-meta,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-meta span,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-muted,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-save-status,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-section p {
+  color: var(--text-secondary);
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-hidden-item,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-examiner-question,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-feedback-locked,
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-textarea {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .osce-reader-textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.is-android-app .app-shell.osce-reader-active .osce-reader .question-bank-reader-progress {
+  background: var(--border);
+}
+
+/* Question of the Day: use the selected theme variables on Android. */
+.is-android-app [data-question-bank-dashboard] {
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-dashboard-heading h2,
+.is-android-app [data-question-bank-dashboard] .question-bank-daily-card h3,
+.is-android-app [data-question-bank-dashboard] .question-bank-dashboard-aside h3 {
+  color: var(--home-ink);
+  font-family: var(--font-display);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-daily-card {
+  border-color: var(--home-ink);
+  background: var(--home-card);
+  color: var(--home-ink);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-daily-card .card-kicker {
+  color: var(--home-accent-text);
+  font-family: var(--font-mono);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-daily-source,
+.is-android-app [data-question-bank-dashboard] .question-bank-daily-hint,
+.is-android-app [data-question-bank-dashboard] .question-bank-feedback {
+  color: var(--home-muted);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-option {
+  border-color: var(--home-ink);
+  background: var(--home-bg);
+  color: var(--home-ink);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-option-letter {
+  border-color: var(--home-accent);
+  color: var(--home-accent-text);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-stat {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-stat span {
+  color: var(--text-secondary);
+}
+
+.is-android-app [data-question-bank-dashboard] .question-bank-stat strong {
+  color: var(--text);
+  font-family: var(--font-display);
+}
+
+/* Textbook theme keeps its distinctive editorial Question of the Day card. */
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-daily-card {
+  border: 0;
+  border-radius: 6px;
+  background: #141414;
+  color: #F6F1E7;
+}
+
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-daily-card {
+  border: 1.5px solid #F1ECE0;
+  border-radius: 6px;
+  background: #26231E;
+  color: #F1ECE0;
+}
+
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-daily-card h3,
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-daily-card h3 {
+  color: inherit;
+  font-family: 'Newsreader', serif;
+}
+
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-daily-card .card-kicker,
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-daily-card .card-kicker {
+  color: #F08A73;
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-daily-source,
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-daily-source {
+  color: inherit;
+}
+
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-option,
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-option {
+  border-color: currentColor;
+  background: transparent;
+  color: inherit;
+}
+
+:root.is-android-app[data-theme="textbook-light"] [data-question-bank-dashboard] .question-bank-option-letter,
+:root.is-android-app[data-theme="textbook-dark"] [data-question-bank-dashboard] .question-bank-option-letter {
+  border-color: #F08A73;
+  color: #F08A73;
+}
+
+/* Android Bookmarks: sharpen corners only in the two Textbook themes. */
+:root.is-android-app[data-theme="textbook-light"] .android-bookmarks-section {
+  border: 1.5px solid #141414;
+  border-radius: 6px;
+  background: #FFFDF8;
+}
+
+:root.is-android-app[data-theme="textbook-dark"] .android-bookmarks-section {
+  border: 1.5px solid #F1ECE0;
+  border-radius: 6px;
+  background: #1B1916;
+}
+
+/* QBank taxonomy administration — actions sit at the front inside the folder card. */
+.question-bank-row:has([data-qb-rename]) {
+  padding: 0 13px 0 10px;
+  gap: 8px;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu {
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-self: center;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu button {
+  padding: 5px 7px;
+  white-space: nowrap;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-main {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 8px;
+}
+
+.question-bank-actions .library-admin-toolbar {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .question-bank-row:has([data-qb-rename]) {
+    flex-wrap: nowrap;
+    padding: 0 9px;
+    gap: 5px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu {
+    flex-direction: row;
+    margin: 0;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu button {
+    padding: 4px 5px;
+    font-size: 10px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-main {
+    min-width: 0;
+    gap: 8px;
+    padding-left: 5px;
+  }
+}
+
+\n
+/* QBank admin actions: leading, horizontal and contained within each row. */
+.question-bank-row:has([data-qb-rename]),
+.question-bank-row:has([data-qb-rename-session]) {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 13px 0 10px;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  order: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu button,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu button {
+  flex: 0 0 auto;
+  padding: 5px 7px;
+  white-space: nowrap;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-main,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-main {
+  flex: 1 1 0;
+  order: 1;
+  min-width: 0;
+  padding-left: 5px;
+}
+
+@media (max-width: 640px) {
+  .question-bank-row:has([data-qb-rename]),
+  .question-bank-row:has([data-qb-rename-session]) {
+    flex-wrap: nowrap;
+    gap: 5px;
+    padding: 0 9px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu,
+  .question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu {
+    flex-direction: row !important;
+    gap: 4px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu button,
+  .question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu button {
+    padding: 4px 5px;
+    font-size: 10px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-main,
+  .question-bank-row:has([data-qb-rename-session]) .question-bank-row-main {
+    min-width: 0;
+    gap: 8px;
+    padding-left: 4px;
+  }
+}
+
+
+/* QBank admin card actions: right-aligned vertical control area. */
+.question-bank-row:has([data-qb-rename]),
+.question-bank-row:has([data-qb-rename-session]) {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0;
+  padding: 0 13px 0 0;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-main,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-main {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+  padding-left: 18px;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu {
+  order: 2;
+  display: flex;
+  flex: 0 0 64px;
+  flex-direction: column !important;
+  align-items: stretch;
+  justify-content: center;
+  align-self: center;
+  gap: 5px;
+  width: 64px;
+  margin: 0 0 0 auto;
+  padding: 0;
+}
+
+.question-bank-row:has([data-qb-rename]) .question-bank-row-menu button,
+.question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu button {
+  display: block;
+  width: 100%;
+  flex: 0 0 auto;
+  padding: 5px 4px;
+  white-space: nowrap;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu,
+  .question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu {
+    flex-direction: column !important;
+    flex-basis: 58px;
+    width: 58px;
+    gap: 4px;
+  }
+
+  .question-bank-row:has([data-qb-rename]) .question-bank-row-menu button,
+  .question-bank-row:has([data-qb-rename-session]) .question-bank-row-menu button {
+    padding: 4px 3px;
+    font-size: 10px;
+  }
+}
+
+
+/* Admin library cards: reserve a right-side action column inside the card. */
+.library-resource-entry:has(.library-admin-entry-actions) {
+  gap: 0;
+  padding-right: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  transition: border-color 160ms ease, transform 160ms ease,
+    box-shadow 160ms ease, background 160ms ease;
+}
+
+.library-resource-entry:has(.library-admin-entry-actions):hover {
+  border-color: var(--text-muted);
+}
+
+.library-resource-entry:has(.library-admin-entry-actions) .library-resource-item {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+}
+
+.library-resource-entry:has(.library-admin-entry-actions) .library-resource-item:hover {
+  transform: none;
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+
+.library-browse-entry-admin .library-admin-entry-actions,
+.library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions {
+  order: 2;
+  display: flex;
+  flex: 0 0 64px;
+  flex-direction: column !important;
+  align-items: stretch;
+  justify-content: center;
+  align-self: center;
+  gap: 5px;
+  width: 64px;
+  margin: 0 0 0 auto;
+  padding: 0;
+}
+
+.library-browse-entry-admin .library-admin-entry-actions button,
+.library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions button {
+  display: block;
+  width: 100%;
+  flex: 0 0 auto;
+  padding: 5px 4px;
+  white-space: nowrap;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .library-browse-entry-admin .library-admin-entry-actions,
+  .library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions {
+    flex-direction: column !important;
+    flex-basis: 58px;
+    width: 58px;
+    gap: 4px;
+  }
+
+  .library-browse-entry-admin .library-admin-entry-actions button,
+  .library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions button {
+    padding: 4px 3px;
+    font-size: 10px;
+  }
+}
+
+
+/* Admin library action positioning: keep controls inside their card. */
+.library-browse-entry-admin,
+.library-resource-entry:has(.library-admin-entry-actions) {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  box-sizing: border-box;
+}
+
+.library-browse-entry-admin .library-browse-item,
+.library-resource-entry:has(.library-admin-entry-actions) .library-resource-item {
+  order: 1;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.library-browse-entry-admin .library-admin-entry-actions,
+.library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions {
+  position: static !important;
+  inset: auto !important;
+  float: none;
+  transform: none !important;
+  order: 2;
+  display: flex;
+  flex: 0 0 64px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  align-self: center;
+  gap: 5px;
+  width: 64px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.library-browse-entry-admin .library-admin-entry-actions button,
+.library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions button {
+  display: block;
+  width: 100%;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 5px 4px;
+  white-space: nowrap;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .library-browse-entry-admin .library-admin-entry-actions,
+  .library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions {
+    flex-basis: 58px;
+    width: 58px;
+    gap: 4px;
+  }
+
+  .library-browse-entry-admin .library-admin-entry-actions button,
+  .library-resource-entry:has(.library-admin-entry-actions) .library-admin-entry-actions button {
+    padding: 4px 3px;
+    font-size: 10px;
+  }
+}
+
+/* PWA Question Bank reader: use the available Library width */
+html:not(.is-android-app) .question-bank-reader {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+html:not(.is-android-app) .question-bank-lesson-page {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+}
+
+.question-bank-reader-zoom {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.question-bank-reader-zoom button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.question-bank-reader-zoom span {
+  min-width: 44px;
+  color: #718096;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.question-bank-reader-zoom button:disabled {
+  opacity: .4;
+  cursor: not-allowed;
+}
+
+@media (max-width: 760px) {
+  .question-bank-reader-zoom {
+    margin-left: auto;
+  }
+}
+
+/* Question Bank: fill the available Library workspace */
+html:not(.is-android-app) .dashboard-content:has(.question-bank-reader) {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  min-height: calc(100dvh - 82px);
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px 24px 20px;
+}
+
+html:not(.is-android-app) .dashboard-content:has(.question-bank-reader) > .question-bank-reader {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+html:not(.is-android-app) .question-bank-lesson-page {
+  flex: 1 1 0;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+html:not(.is-android-app) .question-bank-html-frame {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  height: auto;
+}
+
+/* PWA Question Bank: fill the workspace beneath the existing topbar. */
+html:not(.is-android-app) .dashboard-content:has(.question-bank-reader) {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  height: calc(100dvh - 82px);
+  min-height: calc(100dvh - 82px);
+  margin: 0;
+  padding: 16px 24px 20px;
+}
+
+html:not(.is-android-app) .question-bank-reader {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin-top: 0;
+}
+
+html:not(.is-android-app) .question-bank-lesson-page {
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+}
+
+html:not(.is-android-app) .question-bank-html-reader {
+  display: flex;
+  flex-direction: column;
+}
+
+html:not(.is-android-app) .question-bank-html-reader iframe {
+  display: block;
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 760px) {
+  html:not(.is-android-app) .dashboard-content:has(.question-bank-reader) {
+    padding: 12px;
+  }
+}
+
+
+/* Slightly nudge Question Bank zoom controls toward the right. */
+@media (min-width: 761px) {
+  html:not(.is-android-app) .question-bank-reader-header .library-lesson-zoom,
+  html:not(.is-android-app) .question-bank-reader-header .question-bank-reader-zoom {
+    transform: translateX(10px);
+  }
+}
+
+
+/* ==== Question Bank: bigger reading space (override block, appended last) ==== */
+/* Tune the one number below: larger = shorter reader, smaller = taller reader.   */
+/* It is the height taken by everything ABOVE the reader (app top bar + spacing). */
+:root {
+  --qb-reader-offset: 140px;
+}
+
+/* The reader fills the screen instead of sitting in a fixed-height box. */
+.question-bank-reader,
+.question-bank-reader.question-bank-html-reader {
+  height: calc(100vh - var(--qb-reader-offset));
+  height: calc(100dvh - var(--qb-reader-offset));
+  min-height: 0;
+  margin-top: 12px;
+  padding: 14px 22px;
+  gap: 12px;
+}
+
+.question-bank-reader-header {
+  padding-bottom: 12px;
+}
+
+/* Structured lessons: wider column, and the page takes all remaining height. */
+.question-bank-lesson-page {
+  flex: 1;
+  min-height: 0;
+  max-width: min(1100px, 100%);
+  max-height: none;
+  padding: 20px 16px;
+}
+
+.question-bank-reader-footer {
+  padding-top: 12px;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* HTML question papers: the frame takes the remaining height. */
+.question-bank-html-frame {
+  min-height: 260px;
+}
+
+@media (max-width: 760px) {
+  .question-bank-reader,
+  .question-bank-reader.question-bank-html-reader {
+    margin-top: 0;
+    padding: 10px 8px;
+    gap: 8px;
+  }
+
+  .question-bank-lesson-page {
+    padding: 12px 2px;
+  }
+
+  .question-bank-reader-footer {
+    padding-top: 8px;
+  }
+}
+/* ==== end Question Bank bigger-reading-space block ==== */
+
+/* ==== Question Bank: one-line paper bar (HTML papers) ==== */
+.question-bank-html-reader {
+  padding-top: 8px;
+  padding-bottom: 10px;
+  gap: 8px;
+}
+
+.question-bank-reader-header.question-bank-paperbar {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding-bottom: 8px;
+}
+
+.question-bank-paperbar > .secondary-button,
+.question-bank-paperbar-hud .secondary-button {
+  flex: none;
+  min-height: 0;
+  padding: 4px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.question-bank-reader-header > .question-bank-paperbar-title {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.question-bank-paperbar-title.is-pending {
+  visibility: hidden;
+}
+
+.question-bank-paperbar-title h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.question-bank-paperbar-sub {
+  flex: none;
+  color: #718096;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.question-bank-paperbar-sub:empty {
+  display: none;
+}
+
+.question-bank-reader-header > .question-bank-paperbar-hud {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.question-bank-reader-header > .question-bank-paperbar-hud[hidden] {
+  display: none;
+}
+
+.question-bank-paperbar-score {
+  color: #243044;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.question-bank-paperbar .library-lesson-zoom {
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.question-bank-paperbar .library-lesson-zoom button {
+  min-height: 0;
+  padding: 3px 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.question-bank-paperbar .library-lesson-zoom-input input {
+  width: 56px;
+  padding: 2px 4px;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 760px) {
+  .question-bank-html-reader {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .question-bank-reader-header.question-bank-paperbar {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding-bottom: 6px;
+  }
+
+  .question-bank-paperbar-back-text,
+  .question-bank-paperbar-sub {
+    display: none;
+  }
+
+  /* Phones: row 1 = back + title, row 2 = score, Reset quiz and zoom. */
+  .question-bank-reader-header > .question-bank-paperbar-title {
+    flex: 1 1 calc(100% - 60px);
+  }
+
+  .question-bank-reader-header > .question-bank-paperbar-hud {
+    order: 3;
+  }
+
+  .question-bank-paperbar .library-lesson-zoom {
+    order: 4;
+  }
+}
+/* ==== end Question Bank one-line paper bar ==== */
+
+/* ==== Clinical Crumbs: app update pop-up ==== */
+.app-update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.app-update-dialog {
+  width: min(420px, 100%);
+  padding: 22px 22px 18px;
+  border-radius: 16px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  background: var(--surface, var(--card-background, #ffffff));
+  color: var(--text, var(--text-color, #1f2937));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.3);
+}
+
+.app-update-eyebrow {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  opacity: 0.65;
+}
+
+.app-update-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+}
+
+.app-update-text,
+.app-update-notes {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.app-update-notes {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.12);
+  white-space: pre-wrap;
+}
+
+.app-update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.app-update-primary {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent, #1f6f5c);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.app-update-primary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+/* ==== end app update pop-up ==== */

@@ -7,6 +7,8 @@ export const SUPPORTED_ENTITY_TYPES = [
   'history',
   'taxonomy',
   'personal_note',
+  'highlight',
+  'reading_history',
 ] as const
 
 export type SyncEntityType = (typeof SUPPORTED_ENTITY_TYPES)[number]
@@ -88,6 +90,7 @@ export class SupabaseSyncRemoteDataSource {
   async fetchRecordsPage(
     offset = 0,
     pageSize = 200,
+    since: string | null = null,
   ): Promise<RemoteSyncRecord[]> {
     if (!Number.isInteger(offset) || offset < 0) {
       throw new RangeError('Sync offset must be a non-negative integer.')
@@ -101,6 +104,7 @@ export class SupabaseSyncRemoteDataSource {
       .select(
         'id,user_id,entity_type,entity_uuid,payload,device_uuid,client_revision,server_version,is_deleted,created_at,updated_at',
       )
+      .gte('updated_at', since ?? '1970-01-01T00:00:00.000Z')
       .order('updated_at', { ascending: true })
       .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1)
@@ -108,6 +112,23 @@ export class SupabaseSyncRemoteDataSource {
     if (error) throw error
 
     return (data ?? []).map(parseRecord)
+  }
+
+  async fetchRecord(
+    entityType: SyncEntityType,
+    entityUuid: string,
+  ): Promise<RemoteSyncRecord | null> {
+    const { data, error } = await getClient()
+      .from('user_sync_records')
+      .select(
+        'id,user_id,entity_type,entity_uuid,payload,device_uuid,client_revision,server_version,is_deleted,created_at,updated_at',
+      )
+      .eq('entity_type', entityType)
+      .eq('entity_uuid', entityUuid)
+      .maybeSingle()
+
+    if (error) throw error
+    return data ? parseRecord(data) : null
   }
 
   async writeRecord(

@@ -300,6 +300,47 @@ export class OscePage {
     )
     if (!target) return
 
+    if (this.view.level === 'sections') {
+      const packageValue = JSON.parse(
+        this.view.packageRecord.curriculumJson,
+      ) as {
+        description?: string
+        experience?: { type: string; entry: string }
+      }
+
+      if (packageValue.experience?.type === 'html') {
+        target.innerHTML = `
+          <div class="osce-package-introduction">
+            <h2>${escapeHtml(this.view.packageRecord.packageName)}</h2>
+            <p>${escapeHtml(packageValue.description ?? '')}</p>
+          </div>
+          <section class="question-bank-group">
+            <div class="question-bank-group-heading">
+              <h2>INTERACTIVE EXPERIENCE</h2>
+            </div>
+            <div class="question-bank-row">
+              <button
+                class="question-bank-row-main"
+                type="button"
+                data-osce-open-experience="${escapeHtml(this.view.packageRecord.uuid)}"
+              >
+                <span class="question-bank-row-icon" aria-hidden="true">◇</span>
+                <span class="question-bank-item-copy">
+                  <small class="question-bank-item-type">HTML EXPERIENCE</small>
+                  <strong>Open interactive OSCE</strong>
+                  <span class="question-bank-item-description">
+                    Launch the complete interactive experience.
+                  </span>
+                </span>
+                <span class="question-bank-row-chevron" aria-hidden="true">›</span>
+              </button>
+            </div>
+          </section>
+        `
+        return
+      }
+    }
+
     if (!sections.length) {
       target.innerHTML = `
         <div class="question-bank-empty">
@@ -482,6 +523,12 @@ export class OscePage {
       return
     }
 
+    const experiencePackageUuid = button.dataset.osceOpenExperience
+    if (experiencePackageUuid) {
+      this.openExperience(experiencePackageUuid)
+      return
+    }
+
     const stationId = button.dataset.osceOpenStation
     if (stationId) {
       this.openStation(stationId)
@@ -579,12 +626,31 @@ export class OscePage {
     }))
   }
 
+  private openExperience(packageUuid: string): void {
+    if (this.view.level !== 'sections'
+      || this.view.packageRecord.uuid !== packageUuid) return
+
+    const packageValue = JSON.parse(
+      this.view.packageRecord.curriculumJson,
+    ) as { experience?: { type: string; entry: string } }
+
+    if (packageValue.experience?.type !== 'html') return
+
+    this.container.dispatchEvent(new CustomEvent('osce-open-experience', {
+      bubbles: true,
+      detail: {
+        packageUuid,
+        entry: packageValue.experience.entry,
+      },
+    }))
+  }
+
   private async importPackage(): Promise<void> {
     if (!this.developerMode || this.busy) return
 
     const picker = document.createElement('input')
     picker.type = 'file'
-    picker.accept = '.json,.zip,application/json,application/zip'
+    picker.accept = '.json,.zip,.html,.htm,application/json,application/zip,text/html'
     picker.hidden = true
     document.body.append(picker)
 

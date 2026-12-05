@@ -190,6 +190,11 @@ export interface OsceCurriculum {
   [key: string]: JsonValue | OsceSection[] | string
 }
 
+export interface OsceHtmlExperience {
+  type: 'html'
+  entry: string
+}
+
 export interface OsceCurriculumPackage {
   format: string
   formatVersion: string
@@ -201,7 +206,8 @@ export interface OsceCurriculumPackage {
   disclaimer: string
   publisher: JsonValue
   curriculum: OsceCurriculum
-  [key: string]: JsonValue | OsceCurriculum | string
+  experience?: OsceHtmlExperience
+  [key: string]: JsonValue | OsceCurriculum | OsceHtmlExperience | string | undefined
 }
 
 export interface OscePackageRecord {

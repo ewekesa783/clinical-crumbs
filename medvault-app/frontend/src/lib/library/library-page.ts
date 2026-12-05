@@ -1659,7 +1659,7 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
                 </span>
                 <span class="library-resource-arrow">›</span>
               </button>
-              ${isAdminBuild && !resource.archivePath
+              ${isAdminBuild
                 ? `<div class="question-bank-row-menu library-admin-entry-actions">
                     <button type="button" data-admin-edit-resource="${resource.uuid}" aria-label="Rename ${escapeHtml(resource.title)}">Rename</button>
                     <button type="button" data-admin-delete-resource="${resource.uuid}" aria-label="Delete ${escapeHtml(resource.title)}">Delete</button>
@@ -1716,7 +1716,7 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
                   </span>
                   <span class="library-resource-arrow">›</span>
                 </button>
-                ${isAdminBuild && !resource.archivePath
+                ${isAdminBuild
                   ? `<div class="question-bank-row-menu library-admin-entry-actions">
                     <button type="button" data-admin-edit-resource="${resource.uuid}" aria-label="Rename ${escapeHtml(resource.title)}">Rename</button>
                     <button type="button" data-admin-delete-resource="${resource.uuid}" aria-label="Delete ${escapeHtml(resource.title)}">Delete</button>
@@ -1729,13 +1729,13 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
 
       const nodeSection = visibleNodes.length
         ? `<div class="library-browse-grid">${visibleNodes.map(node => `
-            <div class="library-browse-entry${isAdminBuild && node.isUserCreated === true ? ' library-browse-entry-admin' : ''}">
+            <div class="library-browse-entry${isAdminBuild ? ' library-browse-entry-admin' : ''}">
               <button class="library-browse-item" type="button" data-library-node="${node.uuid}">
                 <span class="library-browse-symbol">${currentSelection.level === 'subjects' ? '▤' : currentSelection.level === 'systems' ? '◫' : '▱'}</span>
                 <span class="library-browse-title">${escapeHtml(node.title)}</span>
                 <span class="library-browse-arrow">›</span>
               </button>
-              ${isAdminBuild && node.isUserCreated === true
+              ${isAdminBuild
                 ? `<div class="question-bank-row-menu library-admin-entry-actions">
                     <button type="button" data-admin-edit-node="${node.uuid}" aria-label="Rename ${escapeHtml(node.title)}">Rename</button>
                     <button type="button" data-admin-delete-node="${node.uuid}" aria-label="Delete ${escapeHtml(node.title)}">Delete</button>
@@ -1894,6 +1894,8 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
             `Resources: ${result.resourceCount}\n` +
             `Question Bank folders: ${result.questionBankFolderCount}\n` +
             `Question Bank papers: ${result.questionBankPaperCount}\n` +
+            `OSCE packages: ${result.oscePackageCount}\n` +
+            `OSCE assets: ${result.osceAssetCount}\n` +
             `Files: ${result.fileCount}`,
           )
         } catch (error) {
@@ -2487,10 +2489,6 @@ export async function handleLibraryClick(
         throw new Error('This resource no longer exists.')
       }
 
-      if (resource.archivePath) {
-        throw new Error('Starter-library resources cannot be renamed individually.')
-      }
-
       const titleInput = window.prompt('Rename this resource:', resource.title)
       if (titleInput === null) return true
 
@@ -2543,10 +2541,6 @@ export async function handleLibraryClick(
         throw new Error('This resource no longer exists.')
       }
 
-      if (resource.archivePath) {
-        throw new Error('Starter-library resources cannot be deleted individually.')
-      }
-
       const confirmed = window.confirm(
         `Delete "${resource.title}"?\n\n` +
         'Its bookmark and reading history will also be removed. ' +
@@ -2560,6 +2554,7 @@ export async function handleLibraryClick(
 
       await localSync.markLocalDeleted('bookmark', uuid, device.deviceId)
       await localSync.markLocalDeleted('history', uuid, device.deviceId)
+      await localSync.markLocalDeleted('reading_history', uuid, device.deviceId)
 
       const tx = db.transaction(
         ['learning_resources', 'bookmarks', 'reading_history'],
@@ -2594,8 +2589,8 @@ export async function handleLibraryClick(
       const allNodes = await db.getAll('taxonomy_nodes') as LibraryNode[]
       const root = allNodes.find(node => node.uuid === uuid)
 
-      if (!root || root.isUserCreated !== true) {
-        throw new Error('Only administrator-created taxonomy entries can be deleted.')
+      if (!root) {
+        throw new Error('This taxonomy entry no longer exists.')
       }
 
       const branch = new Map<string, LibraryNode>([[root.uuid, root]])
@@ -2617,12 +2612,6 @@ export async function handleLibraryClick(
 
       const branchNodes = [...branch.values()]
 
-      if (branchNodes.some(node => node.isUserCreated !== true)) {
-        throw new Error(
-          'This branch contains published entries and cannot be deleted as a whole.',
-        )
-      }
-
       const branchUuids = new Set(branch.keys())
       const resources = await db.getAll('learning_resources') as Array<{
         uuid: string
@@ -2633,10 +2622,7 @@ export async function handleLibraryClick(
       const branchResources = resources.filter(
         resource => branchUuids.has(resource.topicUuid),
       )
-      const deletableResources = branchResources.filter(
-        resource => !resource.archivePath,
-      )
-      const protectedResources = branchResources.length - deletableResources.length
+      const deletableResources = branchResources
 
       const depthOf = (node: LibraryNode): number => {
         let depth = 0
@@ -2661,33 +2647,29 @@ export async function handleLibraryClick(
 
       const confirmed = window.confirm(
         `Delete "${root.title}" and its ${branchNodes.length - 1} descendant entr${branchNodes.length === 2 ? 'y' : 'ies'}?\n\n` +
-        `${deletableResources.length} non-starter resource(s) will also be deleted.\n` +
-        `${protectedResources} starter resource(s) will be preserved.\n\n` +
+        `${deletableResources.length} resource(s) will also be deleted.\n\n` +
         'This action cannot be undone.',
       )
 
       if (!confirmed) return true
 
-      const device = await deviceIdentityRepository.getOrCreate()
+
+      const tx = db.transaction(
+        ['taxonomy_nodes', 'learning_resources', 'bookmarks', 'reading_history'],
+        'readwrite',
+      )
 
       for (const node of deepestFirst) {
-        await localSync.deleteLocalTaxonomyNode(node.uuid, device.deviceId)
+        tx.objectStore('taxonomy_nodes').delete(node.uuid)
       }
 
-      if (deletableResources.length > 0) {
-        const tx = db.transaction(
-          ['learning_resources', 'bookmarks', 'reading_history'],
-          'readwrite',
-        )
-
-        for (const resource of deletableResources) {
-          tx.objectStore('learning_resources').delete(resource.uuid)
-          tx.objectStore('bookmarks').delete(resource.uuid)
-          tx.objectStore('reading_history').delete(resource.uuid)
-        }
-
-        await tx.done
+      for (const resource of deletableResources) {
+        tx.objectStore('learning_resources').delete(resource.uuid)
+        tx.objectStore('bookmarks').delete(resource.uuid)
+        tx.objectStore('reading_history').delete(resource.uuid)
       }
+
+      await tx.done
 
       await renderLibraryPage(container)
     } catch (error) {
@@ -2712,8 +2694,8 @@ export async function handleLibraryClick(
       const node = await db.get('taxonomy_nodes', uuid) as
         (LibraryNode & Record<string, unknown>) | undefined
 
-      if (!node || node.isUserCreated !== true) {
-        throw new Error('Only administrator-created taxonomy entries can be edited.')
+      if (!node) {
+        throw new Error('This taxonomy entry no longer exists.')
       }
 
       const titleInput = window.prompt('Edit the entry name:', node.title)
@@ -2751,16 +2733,12 @@ export async function handleLibraryClick(
         return true
       }
 
-      const device = await deviceIdentityRepository.getOrCreate()
 
-      await localSync.saveLocalTaxonomyNode({
-        deviceUuid: device.deviceId,
-        node: {
-          ...node,
-          title,
-          slug,
-          updatedAt: new Date().toISOString(),
-        },
+      await db.put('taxonomy_nodes', {
+        ...node,
+        title,
+        slug,
+        updatedAt: new Date().toISOString(),
       })
 
       await renderLibraryPage(container)

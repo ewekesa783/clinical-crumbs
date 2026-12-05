@@ -4,7 +4,7 @@ const STORE_NAME = 'question_bank_progress'
 
 export interface HtmlQuizProgress {
   page: number
-  answers: Record<string, number>
+  answers: Record<string, number | string>
   started: boolean
 }
 

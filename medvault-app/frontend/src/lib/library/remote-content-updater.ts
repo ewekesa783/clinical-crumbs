@@ -36,6 +36,32 @@ interface ReleaseManifest {
     fileSizeBytes: number
     sha256: string
   }>
+  oscePackages?: Array<{
+    uuid: string
+    packageId: string
+    packageVersion: string
+    packageName: string
+    originalFileName: string
+    importedAt: string
+    manifest: {
+      packageId: string
+      packageVersion: string
+      format: string
+      formatVersion: string
+      entry: string
+    } | null
+    archivePath: string
+    fileSizeBytes: number
+    sha256: string
+  }>
+  osceAssets?: Array<{
+    packageUuid: string
+    path: string
+    mimeType: string
+    archivePath: string
+    fileSizeBytes: number
+    sha256: string
+  }>
   [key: string]: unknown
 }
 
@@ -185,6 +211,117 @@ function validateManifest(value: unknown): ReleaseManifest {
     }
 
     resourceUuids.add(entry.uuid.toLowerCase())
+  }
+
+  const oscePackages = manifest.oscePackages ?? []
+  const osceAssets = manifest.osceAssets ?? []
+
+  if (!Array.isArray(oscePackages) || !Array.isArray(osceAssets)) {
+    throw new Error('The published OSCE manifest is invalid.')
+  }
+
+  const oscePackageUuids = new Set<string>()
+  const oscePackageIdentities = new Set<string>()
+
+  for (const entry of oscePackages) {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.uuid !== 'string' ||
+      !UUID_PATTERN.test(entry.uuid) ||
+      typeof entry.packageId !== 'string' ||
+      !entry.packageId.trim() ||
+      typeof entry.packageVersion !== 'string' ||
+      !entry.packageVersion.trim() ||
+      typeof entry.packageName !== 'string' ||
+      !entry.packageName.trim() ||
+      typeof entry.originalFileName !== 'string' ||
+      !entry.originalFileName.trim() ||
+      typeof entry.importedAt !== 'string' ||
+      !entry.importedAt.trim() ||
+      entry.archivePath !== `osce/packages/${entry.uuid}.json` ||
+      !Number.isInteger(entry.fileSizeBytes) ||
+      entry.fileSizeBytes < 1 ||
+      typeof entry.sha256 !== 'string' ||
+      !SHA256_PATTERN.test(entry.sha256) ||
+      oscePackageUuids.has(entry.uuid.toLowerCase())
+    ) {
+      throw new Error('The published OSCE package manifest is invalid.')
+    }
+
+    const identity = `${entry.packageId}::${entry.packageVersion}`
+    if (oscePackageIdentities.has(identity)) {
+      throw new Error('The published OSCE package identities are duplicated.')
+    }
+
+    if (entry.manifest !== null) {
+      const zipManifest = entry.manifest
+      if (
+        !zipManifest ||
+        typeof zipManifest !== 'object' ||
+        zipManifest.packageId !== entry.packageId ||
+        zipManifest.packageVersion !== entry.packageVersion ||
+        zipManifest.format !== 'curriculum-package' ||
+        typeof zipManifest.formatVersion !== 'string' ||
+        typeof zipManifest.entry !== 'string' ||
+        !zipManifest.entry.trim() ||
+        zipManifest.entry.startsWith('/') ||
+        zipManifest.entry.includes('\\') ||
+        zipManifest.entry.split('/').some((part: string) =>
+          !part || part === '.' || part === '..'
+        )
+      ) {
+        throw new Error('The published OSCE package ZIP manifest is invalid.')
+      }
+    }
+
+    oscePackageUuids.add(entry.uuid.toLowerCase())
+    oscePackageIdentities.add(identity)
+  }
+
+  const osceAssetKeys = new Set<string>()
+  const osceAssetPathsByPackage = new Map<string, Set<string>>()
+
+  for (const entry of osceAssets) {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      typeof entry.packageUuid !== 'string' ||
+      !UUID_PATTERN.test(entry.packageUuid) ||
+      !oscePackageUuids.has(entry.packageUuid.toLowerCase()) ||
+      typeof entry.path !== 'string' ||
+      !entry.path.trim() ||
+      entry.path.startsWith('/') ||
+      entry.path.includes('\\') ||
+      entry.path.split('/').some((part: string) =>
+        !part || part === '.' || part === '..'
+      ) ||
+      !/^(assets|experiences)\//.test(entry.path) ||
+      typeof entry.mimeType !== 'string' ||
+      !entry.mimeType.trim() ||
+      entry.archivePath !== `osce/assets/${entry.packageUuid}/${entry.path}` ||
+      !Number.isInteger(entry.fileSizeBytes) ||
+      entry.fileSizeBytes < 1 ||
+      entry.fileSizeBytes > 8 * 1024 * 1024 ||
+      typeof entry.sha256 !== 'string' ||
+      !SHA256_PATTERN.test(entry.sha256)
+    ) {
+      throw new Error('The published OSCE asset manifest is invalid.')
+    }
+
+    const assetKey = `${entry.packageUuid.toLowerCase()}::${entry.path}`
+    if (osceAssetKeys.has(assetKey)) {
+      throw new Error('The published OSCE asset paths are duplicated.')
+    }
+    osceAssetKeys.add(assetKey)
+
+    const packageKey = entry.packageUuid.toLowerCase()
+    const packagePaths = osceAssetPathsByPackage.get(packageKey) ?? new Set<string>()
+    packagePaths.add(entry.path)
+    if (packagePaths.size > 40) {
+      throw new Error('An OSCE package contains too many assets.')
+    }
+    osceAssetPathsByPackage.set(packageKey, packagePaths)
   }
 
   return value as ReleaseManifest

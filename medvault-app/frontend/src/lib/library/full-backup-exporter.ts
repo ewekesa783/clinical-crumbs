@@ -32,6 +32,32 @@ interface StoredQuestionBankSession {
 
 interface StoredQuestionBankFolder {
   uuid: string
+  parentUuid: string | null
+}
+
+interface StoredOscePackage {
+  uuid: string
+  packageId: string
+  packageVersion: string
+  packageName: string
+  originalFileName: string
+  curriculumJson: string
+  manifest: {
+    packageId: string
+    packageVersion: string
+    format: string
+    formatVersion: string
+    entry: string
+  } | null
+  importedAt: string
+}
+
+interface StoredOsceAsset {
+  key: string
+  packageUuid: string
+  path: string
+  blob: Blob
+  mimeType: string
 }
 
 interface StoredTaxonomyNode {
@@ -210,6 +236,8 @@ export interface FullBackupExportResult {
   taxonomyCount: number
   questionBankFolderCount: number
   questionBankPaperCount: number
+  oscePackageCount: number
+  osceAssetCount: number
 }
 
 async function writeArchiveToDestination(
@@ -301,6 +329,8 @@ export async function exportFullLibraryBackup(
       questionBankFolders,
       questionBankSessions,
       questionBankPackages,
+      oscePackages,
+      osceAssets,
     ] = await Promise.all([
       db.getAll('taxonomy_nodes'),
       db.getAll('learning_resources'),
@@ -309,6 +339,8 @@ export async function exportFullLibraryBackup(
       db.getAll('question_bank_folders'),
       db.getAll('question_bank_sessions'),
       db.getAll('question_bank_packages'),
+      db.getAll('osce_packages'),
+      db.getAll('osce_assets'),
     ])
 
     const taxonomy = storedTaxonomy as StoredTaxonomyNode[]
@@ -316,6 +348,8 @@ export async function exportFullLibraryBackup(
     const folders = questionBankFolders as StoredQuestionBankFolder[]
     const sessions = questionBankSessions as StoredQuestionBankSession[]
     const packages = questionBankPackages as StoredQuestionBankPackage[]
+    const storedOscePackages = oscePackages as StoredOscePackage[]
+    const storedOsceAssets = osceAssets as StoredOsceAsset[]
 
     const payloads = new Map<string, Uint8Array>()
 
@@ -459,8 +493,173 @@ export async function exportFullLibraryBackup(
       })
     }
 
-    addJson('question-bank/folders.json', folders)
+    addJson(
+      'question-bank/folders.json',
+      folders.map((folder) => ({
+        ...folder,
+        parentUuid: folder.parentUuid || null,
+      })),
+    )
     addJson('question-bank/sessions.json', sessionMetadata)
+
+    // OSCE package records and assets are exported independently from
+    // learner progress and bookmarks. Preserve the original curriculum JSON
+    // and nullable manifest exactly as stored.
+    const oscePackageByUuid = new Map<string, StoredOscePackage>()
+    const oscePackageIdentities = new Set<string>()
+
+    for (const stored of storedOscePackages) {
+      const uuid = safeFileToken(stored.uuid, 'OSCE package')
+
+      if (oscePackageByUuid.has(uuid)) {
+        throw new Error(
+          `Duplicate OSCE package identifiers were found. The backup was not created.`,
+        )
+      }
+
+      if (
+        typeof stored.packageId !== 'string' ||
+        !stored.packageId.trim() ||
+        typeof stored.packageVersion !== 'string' ||
+        !stored.packageVersion.trim() ||
+        typeof stored.packageName !== 'string' ||
+        !stored.packageName.trim() ||
+        typeof stored.curriculumJson !== 'string'
+      ) {
+        throw new Error(
+          `OSCE package "${uuid}" has incomplete metadata. The backup was not created.`,
+        )
+      }
+
+      let curriculum: Record<string, unknown>
+      try {
+        const parsed: unknown = JSON.parse(stored.curriculumJson)
+        if (
+          typeof parsed !== 'object' ||
+          parsed === null ||
+          Array.isArray(parsed)
+        ) {
+          throw new Error('Curriculum must be a JSON object.')
+        }
+        curriculum = parsed as Record<string, unknown>
+      } catch {
+        throw new Error(
+          `OSCE package "${stored.packageName}" has invalid stored curriculum JSON. The backup was not created.`,
+        )
+      }
+
+      if (
+        curriculum.packageId !== stored.packageId ||
+        curriculum.packageVersion !== stored.packageVersion
+      ) {
+        throw new Error(
+          `OSCE package "${stored.packageName}" has mismatched package identity metadata. The backup was not created.`,
+        )
+      }
+
+      const identity = JSON.stringify([
+        stored.packageId,
+        stored.packageVersion,
+      ])
+
+      if (oscePackageIdentities.has(identity)) {
+        throw new Error(
+          `Duplicate OSCE package identity "${stored.packageId}" version "${stored.packageVersion}" was found. The backup was not created.`,
+        )
+      }
+
+      oscePackageIdentities.add(identity)
+      oscePackageByUuid.set(uuid, stored)
+    }
+
+    const osceAssetMetadata: Array<Record<string, unknown>> = []
+    const osceAssetKeys = new Set<string>()
+    const osceAssetPaths = new Set<string>()
+
+    for (const asset of storedOsceAssets) {
+      const packageUuid = safeFileToken(
+        asset.packageUuid,
+        'OSCE asset package',
+      )
+
+      if (!oscePackageByUuid.has(packageUuid)) {
+        throw new Error(
+          `An OSCE asset references missing package "${packageUuid}". The backup was not created.`,
+        )
+      }
+
+      if (
+        typeof asset.path !== 'string' ||
+        (!asset.path.startsWith('assets/') &&
+          !asset.path.startsWith('experiences/')) ||
+        asset.path.startsWith('/') ||
+        asset.path.includes('\\') ||
+        asset.path.split('/').some(
+          (part) => part === '..' || part === '',
+        )
+      ) {
+        throw new Error(
+          `An OSCE asset has an invalid stored path. The backup was not created.`,
+        )
+      }
+
+      if (
+        typeof asset.key !== 'string' ||
+        asset.key !== `${packageUuid}::${asset.path}` ||
+        osceAssetKeys.has(asset.key)
+      ) {
+        throw new Error(
+          `An OSCE asset has an invalid or duplicate storage key. The backup was not created.`,
+        )
+      }
+
+      const uniqueAssetPath = `${packageUuid}::${asset.path}`
+      if (osceAssetPaths.has(uniqueAssetPath)) {
+        throw new Error(
+          `Duplicate OSCE asset path "${asset.path}" was found. The backup was not created.`,
+        )
+      }
+
+      if (!(asset.blob instanceof Blob)) {
+        throw new Error(
+          `OSCE asset "${asset.path}" is not stored as a valid file. The backup was not created.`,
+        )
+      }
+
+      if (
+        typeof asset.mimeType !== 'string' ||
+        !asset.mimeType.trim()
+      ) {
+        throw new Error(
+          `OSCE asset "${asset.path}" has no valid MIME type. The backup was not created.`,
+        )
+      }
+
+      const bytes = new Uint8Array(await asset.blob.arrayBuffer())
+      const archivePath = `osce/assets/${packageUuid}/${asset.path}`
+
+      if (payloads.has(archivePath)) {
+        throw new Error(
+          `Duplicate OSCE asset archive path "${archivePath}" was found. The backup was not created.`,
+        )
+      }
+
+      payloads.set(archivePath, bytes)
+      osceAssetKeys.add(asset.key)
+      osceAssetPaths.add(uniqueAssetPath)
+
+      osceAssetMetadata.push({
+        key: asset.key,
+        packageUuid,
+        path: asset.path,
+        mimeType: asset.mimeType,
+        sizeBytes: bytes.byteLength,
+        archivePath,
+      })
+    }
+
+    addJson('osce/packages.json', storedOscePackages)
+    addJson('osce/assets.json', osceAssetMetadata)
 
     const createdAt = new Date().toISOString()
     const manifestPayloads: Record<string, BackupPayloadMetadata> = {}
@@ -498,6 +697,8 @@ export async function exportFullLibraryBackup(
       taxonomyCount: taxonomy.length,
       questionBankFolderCount: folders.length,
       questionBankPaperCount: sessions.length,
+      oscePackageCount: storedOscePackages.length,
+      osceAssetCount: storedOsceAssets.length,
     }
   } catch (error) {
     throw new Error(

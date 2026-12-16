@@ -8,6 +8,8 @@ import {
 } from './question-bank-reconciliation'
 import { databasePromise } from '../sync/database'
 import { getAllLessonProgress } from '../question-bank/lesson-progress'
+import { isAdminBuild } from '../admin/admin-mode'
+import { planTaxonomyRetirement } from './taxonomy-retirement'
 import { validateOsceCurriculumPackage } from '../osce/archive-readers'
 import type { OsceAssetRecord, OsceManifest, OscePackageRecord } from '../osce/types'
 import type {
@@ -730,6 +732,7 @@ async function installStarterLibraryFromArchiveUnlocked(
     questionBank.folders,
     questionBank.sessions,
     questionBank.packages,
+    !isAdminBuild,
   )
 
   if (installed?.value === String(manifest.contentVersion)) {
@@ -1106,12 +1109,28 @@ async function installStarterLibraryFromArchiveUnlocked(
     return [sessionStore.put({ ...session, folderUuid })]
   })
 
+  // Retire published topic nodes that this release no longer lists and that hold no lesson.
+  // The admin build keeps its own taxonomy untouched.
+  const retiredTaxonomyUuids: string[] = isAdminBuild
+    ? []
+    : planTaxonomyRetirement(
+        await taxonomyStore.getAll(),
+        new Set(curriculum.taxonomyNodes.map((node) => node.uuid)),
+        new Set<string>([
+          ...installedResources
+            .filter((resource) => !retiredUuids.has(resource.uuid))
+            .map((resource) => String(resource.topicUuid)),
+          ...preparedResources.map((resource) => String(resource.topicUuid)),
+        ]),
+      )
+
   const existingAssetsForIncomingPackages = installedOsceAssets.filter(
     (asset) => incomingOscePackageUuids.has(asset.packageUuid),
   )
 
   await Promise.all([
     ...curriculum.taxonomyNodes.map((node) => taxonomyStore.put(node)),
+    ...retiredTaxonomyUuids.map((uuid) => taxonomyStore.delete(uuid)),
     ...preparedResources.map((resource) => resourceStore.put(resource)),
     ...Array.from(retiredUuids, (uuid) => resourceStore.delete(uuid)),
     ...existingBookmarks

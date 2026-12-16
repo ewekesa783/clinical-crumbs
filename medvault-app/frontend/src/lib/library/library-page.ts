@@ -1,3 +1,4 @@
+import { compareByAddedOrder } from './resource-order'
 import { databasePromise } from '../sync/database'
 import { localSync } from '../sync/local-sync'
 import { deviceIdentityRepository } from '../sync/device-identity'
@@ -8,6 +9,7 @@ import {
   getReadingProgress,
   recordResourceOpened,
   saveReadingProgress,
+  saveLessonReadingState,
 } from './reading-history'
 import {
   deleteHighlight,
@@ -76,6 +78,7 @@ window.addEventListener('clinical-crumbs-restore-reading-progress', async () => 
   activeLibraryLessonFrame.contentWindow?.postMessage({
     type: 'clinical-crumbs-reading-restore',
     scrollTop,
+    state: fresh?.kind === 'htmlLesson' ? fresh.state : undefined,
   }, '*')
 })
 
@@ -89,6 +92,22 @@ window.addEventListener('clinical-crumbs-flush-reading-progress', () => {
 window.addEventListener('message', event => {
   const message = event.data
   if (!message || typeof message !== 'object') return
+
+  if (message.type === 'clinical-crumbs-lesson-state') {
+    const stateFrame = activeLibraryLessonFrame
+    const stateIsActive = !!stateFrame &&
+      event.source === stateFrame.contentWindow &&
+      stateFrame.dataset.resourceUuid === message.resourceUuid
+    const statePending = event.source
+      ? pendingLibraryLessonFrames.get(event.source)
+      : undefined
+
+    if (!stateIsActive && statePending !== message.resourceUuid) return
+    if (typeof message.resourceUuid !== 'string') return
+
+    void saveLessonReadingState(message.resourceUuid, message.state)
+    return
+  }
 
   if (message.type === 'clinical-crumbs-reading-scroll') {
     const frame = activeLibraryLessonFrame
@@ -659,27 +678,133 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
     }, '*')
   }
 
-  const handleScroll = (event) => {
-    if (saveTimer !== undefined) clearTimeout(saveTimer)
+  let restoreTarget = null
+  let restoreUntil = 0
+  let userMoved = false
+  let stateReady = false
+  let stateApplied = false
+  let restoringState = false
+  let stateTimer
 
-    const target = event.target
-    const scrollTop = target instanceof HTMLElement &&
-      target !== document.documentElement &&
-      target !== document.body &&
-      target.scrollHeight > target.clientHeight
-        ? target.scrollTop
-        : Math.max(
-            window.scrollY || 0,
-            document.documentElement.scrollTop || 0,
-            document.body?.scrollTop || 0,
-          )
+  for (const name of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+    window.addEventListener(name, () => { userMoved = true }, { capture: true, passive: true })
+  }
 
-    pendingScrollTop = scrollTop
+  const scrollRoot = () => document.scrollingElement || document.documentElement
 
+  // The page's main scroller: the page itself, or the tallest scrollable element
+  // when the lesson scrolls inside a container. Small scrollable boxes (tables,
+  // menus) are never the main scroller.
+  const findMainScroller = () => {
+    const root = scrollRoot()
+    let best = null
+    let bestHeight = root.scrollHeight > root.clientHeight + 1 ? root.scrollHeight : 0
+    for (const element of document.querySelectorAll('body, body *')) {
+      if (element === root) continue
+      if (element.scrollHeight <= element.clientHeight + 1) continue
+      if (!/auto|scroll/.test(getComputedStyle(element).overflowY)) continue
+      if (element.scrollHeight > bestHeight) {
+        best = element
+        bestHeight = element.scrollHeight
+      }
+    }
+    return best
+  }
+
+  const readScroll = () => {
+    const main = findMainScroller()
+    if (main) return main.scrollTop
+    return Math.max(
+      window.scrollY || 0,
+      scrollRoot().scrollTop || 0,
+      document.body ? document.body.scrollTop || 0 : 0,
+    )
+  }
+
+  // Lessons are made of screens, questions and flashcards.
+  const readLessonState = () => {
+    const screens = Array.from(document.querySelectorAll('.screen'))
+    if (screens.length === 0) return null
+    const active = screens.findIndex(screen => screen.classList.contains('active'))
+    const answers = {}
+    Array.from(document.querySelectorAll('.question')).forEach((question, index) => {
+      if (!question.dataset.answered) return
+      const choices = Array.from(question.querySelectorAll('.choice'))
+      let chosen = choices.findIndex(choice => choice.classList.contains('incorrect'))
+      if (chosen < 0) chosen = choices.findIndex(choice => choice.classList.contains('correct'))
+      if (chosen >= 0) answers[String(index)] = chosen
+    })
+    const flipped = []
+    Array.from(document.querySelectorAll('.flashcard')).forEach((card, index) => {
+      if (card.dataset.flip === '1') flipped.push(index)
+    })
+    return { screen: Math.max(0, active), answers, flipped }
+  }
+
+  const sendState = () => {
+    if (!stateReady || restoringState) return
+    const state = readLessonState()
+    if (!state) return
+    window.parent.postMessage({ type: 'clinical-crumbs-lesson-state', resourceUuid, state }, '*')
+  }
+
+  const scheduleState = () => {
+    if (stateTimer !== undefined) clearTimeout(stateTimer)
+    stateTimer = setTimeout(() => {
+      stateTimer = undefined
+      sendState()
+    }, 200)
+  }
+
+  // If the app never sends a restore message, start saving anyway after a while.
+  setTimeout(() => { stateReady = true }, 4000)
+
+  const applyLessonState = (state) => {
+    restoringState = true
+    try {
+      if (state && typeof state === 'object') {
+        if (Number.isInteger(state.screen)) {
+          if (typeof window.goTo === 'function') window.goTo(state.screen)
+          else {
+            const dot = document.querySelectorAll('.dot')[state.screen]
+            if (dot) dot.click()
+          }
+        }
+        const questions = Array.from(document.querySelectorAll('.question'))
+        for (const key of Object.keys(state.answers || {})) {
+          const question = questions[Number(key)]
+          const choice = question && question.querySelectorAll('.choice')[Number(state.answers[key])]
+          if (choice && !question.dataset.answered) choice.click()
+        }
+        const cards = Array.from(document.querySelectorAll('.flashcard'))
+        for (const index of state.flipped || []) {
+          const card = cards[Number(index)]
+          if (card && card.dataset.flip !== '1') card.click()
+        }
+      }
+    } catch (error) {
+      console.warn('Could not restore the lesson screen', error)
+    }
+    setTimeout(() => {
+      restoringState = false
+      stateReady = true
+    }, 600)
+  }
+
+  const sendCurrent = () => {
+    const value = readScroll()
+    // While the saved position is still being restored a short page can briefly
+    // report a smaller number. Never save that over the real position.
+    if (restoreTarget !== null && !userMoved && Date.now() < restoreUntil && value < restoreTarget - 5) return
+    pendingScrollTop = value
+    sendProgress(value)
+  }
+
+  const handleScroll = () => {
     if (saveTimer !== undefined) clearTimeout(saveTimer)
     saveTimer = setTimeout(() => {
       saveTimer = undefined
-      sendProgress(pendingScrollTop)
+      sendCurrent()
     }, 250)
   }
 
@@ -688,25 +813,16 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
       clearTimeout(saveTimer)
       saveTimer = undefined
     }
-
-    const scrollable = Array.from(document.querySelectorAll("*"))
-      .find(element => {
-        const style = getComputedStyle(element)
-        return element.scrollHeight > element.clientHeight &&
-          /auto|scroll/.test(style.overflowY)
-      })
-
-    const currentScrollTop = scrollable
-      ? scrollable.scrollTop
-      : Math.max(
-          window.scrollY || 0,
-          document.documentElement.scrollTop || 0,
-          document.body?.scrollTop || 0,
-        )
-
-    pendingScrollTop = currentScrollTop
-    sendProgress(currentScrollTop)
+    if (stateTimer !== undefined) {
+      clearTimeout(stateTimer)
+      stateTimer = undefined
+    }
+    sendCurrent()
+    sendState()
   }
+
+  document.addEventListener('click', scheduleState, true)
+  document.addEventListener('keyup', scheduleState, true)
 
   window.addEventListener('pagehide', flushProgress)
   window.addEventListener('beforeunload', flushProgress)
@@ -729,36 +845,30 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
 
   const restoreProgress = (scrollTop) => {
     window.scrollTo(0, scrollTop)
-
-    const candidates = Array.from(document.querySelectorAll('*'))
-      .filter(element => {
-        const style = getComputedStyle(element)
-        return element.scrollHeight > element.clientHeight &&
-          /auto|scroll/.test(style.overflowY)
-      })
-
-    candidates.sort((a, b) => b.scrollHeight - a.scrollHeight)
-
-
-    if (candidates.length > 0) {
-      candidates[0].scrollTop = scrollTop
-    }
+    const main = findMainScroller()
+    if (main) main.scrollTop = scrollTop
   }
 
   window.addEventListener('message', event => {
     if (event.data?.type !== 'clinical-crumbs-reading-restore') return
 
+    if (!stateApplied) {
+      stateApplied = true
+      applyLessonState(event.data.state)
+    }
+
     const scrollTop = Number(event.data.scrollTop)
     if (!Number.isFinite(scrollTop) || scrollTop < 0) return
 
+    restoreTarget = scrollTop
+    userMoved = false
+    restoreUntil = Date.now() + 3500
+
     restoreProgress(scrollTop)
     requestAnimationFrame(() => restoreProgress(scrollTop))
-    setTimeout(() => restoreProgress(scrollTop), 150)
-    setTimeout(() => restoreProgress(scrollTop), 500)
-
-    setTimeout(() => restoreProgress(scrollTop), 1500)
-
-    setTimeout(() => restoreProgress(scrollTop), 3000)
+    for (const delay of [150, 500, 1500, 3000]) {
+      setTimeout(() => restoreProgress(scrollTop), delay)
+    }
   })
 })()
 </script>`
@@ -1234,6 +1344,8 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
   const keyboardNavigation = `
 <script>
 (() => {
+  let curZoom = 1
+
   window.addEventListener('message', event => {
     const message = event.data
 
@@ -1246,7 +1358,114 @@ function prepareDesktopLesson(html: string, resourceUuid: string, preferences: R
     const lesson = document.querySelector('.app') || document.body
 
     lesson.style.zoom = String(zoom)
+    curZoom = zoom
   })
+
+  // Two-finger pinch to zoom. The parent page stores the result and keeps it in step
+  // with the zoom controls; one finger still scrolls and taps as normal.
+  ;(() => {
+    let pinch = null
+    let raf = 0
+
+    const distance = touches => {
+      const dx = touches[0].clientX - touches[1].clientX
+      const dy = touches[0].clientY - touches[1].clientY
+      return Math.sqrt(dx * dx + dy * dy)
+    }
+
+    const findScroller = () => {
+      const root = document.scrollingElement || document.documentElement
+      if (root.scrollHeight > root.clientHeight + 2) return root
+      let best = root
+      let bestHeight = 0
+      const candidates = document.body ? document.body.querySelectorAll('*') : []
+      for (let i = 0; i < candidates.length && i < 400; i += 1) {
+        const el = candidates[i]
+        if (!(el instanceof HTMLElement)) continue
+        if (el.scrollHeight <= el.clientHeight + 2 || el.clientHeight < bestHeight) continue
+        const overflowY = getComputedStyle(el).overflowY
+        if (overflowY === 'auto' || overflowY === 'scroll') {
+          best = el
+          bestHeight = el.clientHeight
+        }
+      }
+      return best
+    }
+
+    const apply = (p, zoom) => {
+      const lesson = document.querySelector('.app') || document.body
+      lesson.style.zoom = String(zoom)
+      curZoom = zoom
+      // Keep the text under the fingers where it was: text reflows when zoomed, so anchor
+      // on the element under the pinch centre instead of assuming linear scaling.
+      if (p.anchorEl && p.anchorEl.isConnected) {
+        const rect = p.anchorEl.getBoundingClientRect()
+        const targetTop = p.centerY - p.anchorFraction * rect.height
+        p.scroller.scrollTop += rect.top - targetTop
+      } else {
+        p.scroller.scrollTop = p.anchorY * zoom - p.centerY
+      }
+    }
+
+    document.addEventListener('touchstart', event => {
+      if (event.touches.length !== 2) return
+      const scroller = findScroller()
+      const centerY = (event.touches[0].clientY + event.touches[1].clientY) / 2
+      const centerX = (event.touches[0].clientX + event.touches[1].clientX) / 2
+      let anchorEl = document.elementFromPoint(centerX, centerY)
+      if (anchorEl === document.documentElement || anchorEl === document.body) anchorEl = null
+      const anchorRect = anchorEl ? anchorEl.getBoundingClientRect() : null
+      const anchorFraction = anchorRect && anchorRect.height > 0
+        ? Math.min(1, Math.max(0, (centerY - anchorRect.top) / anchorRect.height))
+        : 0
+      pinch = {
+        anchorEl,
+        anchorFraction,
+        startDistance: distance(event.touches) || 1,
+        startZoom: curZoom,
+        scroller,
+        centerY,
+        anchorY: (scroller.scrollTop + centerY) / curZoom,
+        zoom: curZoom,
+      }
+      event.preventDefault()
+    }, { passive: false })
+
+    document.addEventListener('touchmove', event => {
+      if (!pinch) return
+      event.preventDefault()
+      if (event.touches.length < 2) return
+      let zoom = pinch.startZoom * (distance(event.touches) / pinch.startDistance)
+      zoom = Math.min(2, Math.max(0.5, zoom))
+      if (Math.abs(zoom - 1) < 0.04) zoom = 1
+      pinch.zoom = zoom
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0
+          if (pinch) apply(pinch, pinch.zoom)
+        })
+      }
+    }, { passive: false })
+
+    const finish = event => {
+      if (!pinch) return
+      if (event.touches.length > 0) {
+        event.preventDefault() // keep the remaining finger from scrolling
+        return
+      }
+      const done = pinch
+      pinch = null
+      if (raf) { cancelAnimationFrame(raf); raf = 0 }
+      apply(done, done.zoom)
+      window.parent.postMessage({
+        type: 'clinical-crumbs-lesson-pinch',
+        percent: Math.round(done.zoom * 100),
+      }, '*')
+    }
+
+    document.addEventListener('touchend', finish, { passive: false })
+    document.addEventListener('touchcancel', finish, { passive: false })
+  })()
 
   function isEditing(target) {
     return target instanceof HTMLElement && (
@@ -1646,7 +1865,7 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
 
       const parentResources = resources
         .filter(resource => resource.topicUuid === parentUuid)
-        .sort((a, b) => a.title.localeCompare(b.title))
+        .sort(compareByAddedOrder)
 
       content = parentResources.length
         ? `<div class="library-resource-list">${parentResources.map(resource => `
@@ -1700,7 +1919,7 @@ export async function renderLibraryPage(container: HTMLElement): Promise<void> {
           : 'Lessons in this system'
         directSystemResources = resources
           .filter(resource => resource.topicUuid === resourceParentUuid)
-          .sort((a, b) => a.title.localeCompare(b.title))
+          .sort(compareByAddedOrder)
       }
 
       const resourceSection = directSystemResources.length
@@ -2350,15 +2569,20 @@ export async function openLibraryResource(
     const savedScrollTop = savedProgress?.kind === 'htmlLesson'
       ? Math.max(0, savedProgress.scrollTop)
       : 0
+    const savedLessonState = savedProgress?.kind === 'htmlLesson'
+      ? savedProgress.state
+      : undefined
 
-    const zoomStorageKey = `clinical-crumbs:lesson-zoom:${resource.uuid}`
     const isPhoneReader = window.matchMedia('(max-width: 760px)').matches
+    // On a phone one pinch zoom applies to every lesson; elsewhere it is remembered per lesson.
+    const zoomStorageKey = isPhoneReader
+      ? 'clinical-crumbs:lesson-zoom:phone'
+      : `clinical-crumbs:lesson-zoom:${resource.uuid}`
 
     let lessonZoom = 100
     try {
       const savedZoom = Number(localStorage.getItem(zoomStorageKey))
       if (
-        !isPhoneReader &&
         localStorage.getItem(zoomStorageKey) !== null &&
         Number.isFinite(savedZoom) &&
         savedZoom >= 50 &&
@@ -2378,9 +2602,7 @@ export async function openLibraryResource(
       if (zoomInput) zoomInput.value = String(lessonZoom)
 
       try {
-        if (!isPhoneReader) {
-          localStorage.setItem(zoomStorageKey, String(lessonZoom))
-        }
+        localStorage.setItem(zoomStorageKey, String(lessonZoom))
       } catch {
         // Zoom still works for this session if browser storage is unavailable.
       }
@@ -2435,6 +2657,7 @@ export async function openLibraryResource(
       frame.contentWindow?.postMessage({
         type: 'clinical-crumbs-reading-restore',
         scrollTop: savedScrollTop,
+        state: savedLessonState,
       }, '*')
       try {
         const fresh = await getReadingProgress(resource.uuid)
@@ -2458,6 +2681,19 @@ export async function openLibraryResource(
         color: activeAnnotationColor,
       }, '*')
     })
+
+    const onLessonPinch = (event: MessageEvent) => {
+      if (!frame.isConnected || activeLibraryLessonFrame !== frame) {
+        window.removeEventListener('message', onLessonPinch)
+        return
+      }
+      if (event.source !== frame.contentWindow) return
+      const message = event.data as { type?: unknown; percent?: unknown } | null
+      if (message?.type !== 'clinical-crumbs-lesson-pinch') return
+      const percent = Number(message.percent)
+      if (Number.isFinite(percent)) applyLessonZoom(percent)
+    }
+    window.addEventListener('message', onLessonPinch)
 
     frame.srcdoc = prepareDesktopLesson(resource.content, resource.uuid, getReadingPreferences())
     content.append(frame)

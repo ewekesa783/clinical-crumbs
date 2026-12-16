@@ -61,6 +61,7 @@ export function createQuestionBankReconciliationPlan(
   incomingFolders: QuestionBankFolder[],
   incomingSessions: QuestionBankSession[],
   incomingPackages: QuestionBankPackage[],
+  allowRevision = false,
 ): QuestionBankReconciliationPlan {
   const existingFoldersByUuid = new Map(
     existingFolders.map((folder) => [folder.uuid, folder]),
@@ -131,23 +132,32 @@ export function createQuestionBankReconciliationPlan(
     const existingSession = existingSessionsByUuid.get(incoming.uuid)
     const existingPackage = existingPackagesByUuid.get(incoming.uuid)
 
-    if (existingSession && !sameSession(existingSession, incoming)) {
+    const sessionRevised =
+      existingSession !== undefined && !sameSession(existingSession, incoming)
+
+    if (sessionRevised && !allowRevision) {
       throw new Error(
         `The Question Bank paper "${incoming.title}" conflicts with an existing paper using the same ID. Existing paper and answers were preserved.`,
       )
     }
 
-    if (existingPackage) {
-      if (!sameBytes(existingPackage.bytes, incomingPackage.bytes)) {
-        throw new Error(
-          `The Question Bank package "${incoming.title}" conflicts with an existing package using the same ID. Existing package and answers were preserved.`,
-        )
-      }
-    } else {
+    const packageRevised =
+      existingPackage !== undefined &&
+      !sameBytes(existingPackage.bytes, incomingPackage.bytes)
+
+    if (packageRevised && !allowRevision) {
+      throw new Error(
+        `The Question Bank package "${incoming.title}" conflicts with an existing package using the same ID. Existing package and answers were preserved.`,
+      )
+    }
+
+    // A published paper that changed keeps its ID: its file and details are replaced in
+    // place, so the person's answers and position stay attached to it.
+    if (!existingPackage || packageRevised) {
       packagesToWrite.push(incomingPackage)
     }
 
-    if (!existingSession) {
+    if (!existingSession || sessionRevised) {
       sessionsToWrite.push({
         ...incoming,
         relativeFilePath: `question_bank/sessions/${incoming.uuid}.zip`,

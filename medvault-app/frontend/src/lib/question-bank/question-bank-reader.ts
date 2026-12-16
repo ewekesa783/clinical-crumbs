@@ -804,6 +804,17 @@ export class QuestionBankReader {
             catch { return false }
           }
           const safeRender = () => { try { if (typeof render === 'function') render() } catch {} }
+          // SAQ papers keep which answers were shown in a "revealed" object.
+          const hasRevealed = () => {
+            try { return typeof revealed === 'object' && revealed !== null && !Array.isArray(revealed) }
+            catch { return false }
+          }
+          const reapplyScroll = () => {
+            if (restoreOffset === null) return
+            for (const delay of [0, 120, 400]) {
+              setTimeout(() => window.scrollTo(0, restoreOffset), delay)
+            }
+          }
 
           const readAnswersFromDom = () => {
             const out = {}
@@ -884,7 +895,8 @@ export class QuestionBankReader {
           const originalConfirm = window.confirm.bind(window)
           window.confirm = (message) => {
             const accepted = forceResetConfirm ? true : originalConfirm(message)
-            if (String(message) === 'Clear all answers and start again?') {
+            if (String(message) === 'Clear all answers and start again?' ||
+                String(message) === 'Clear all revealed answers and start over?') {
               resetConfirmationAccepted = accepted
             }
             return accepted
@@ -940,6 +952,9 @@ export class QuestionBankReader {
             try {
               if (typeof TOTAL_PAGES === 'number' && TOTAL_PAGES > 0) total = TOTAL_PAGES
             } catch { /* SAQ papers do not declare TOTAL_PAGES */ }
+            try {
+              if (total === 1 && typeof TOTAL === 'number' && TOTAL > 0) total = TOTAL
+            } catch { /* neither declared */ }
             return Math.max(0, Math.min(total - 1, Number.isInteger(value) ? value : 0))
           }
 
@@ -949,6 +964,11 @@ export class QuestionBankReader {
             let s = {}
             if (hasPaperState()) {
               s = { ...state }
+            } else if (hasRevealed()) {
+              s = { ...readAnswersFromDom() }
+              for (const key of Object.keys(revealed)) {
+                if (revealed[key]) s['rv:' + key] = 1
+              }
             } else {
               s = readAnswersFromDom()
             }
@@ -1002,6 +1022,30 @@ export class QuestionBankReader {
                 console.warn('[q-b-track] MCQ restore failed, using DOM', e)
                 writeAnswersToDom(value.answers)
               }
+            } else if (hasRevealed()) {
+              // SAQ paper: bring back the answers that were shown, the question
+              // you were on and whether you had started.
+              try {
+                for (const key of Object.keys(revealed)) delete revealed[key]
+                for (const key of Object.keys(value.answers)) {
+                  if (key.indexOf('rv:') === 0 && value.answers[key]) revealed[key.slice(3)] = true
+                }
+                page = clampPage(value.page)
+                started = value.started === true
+
+                if (started) {
+                  if (typeof landing !== 'undefined' && landing) landing.classList.add('hidden')
+                  if (typeof appHeader !== 'undefined' && appHeader) appHeader.classList.remove('hidden')
+                  if (typeof quizEl !== 'undefined' && quizEl) quizEl.classList.remove('hidden')
+                  if (typeof appPager !== 'undefined' && appPager) appPager.classList.remove('hidden')
+                  safeRender()
+                }
+
+                writeAnswersToDom(value.answers)
+                savedQuizState = snapshotQuizState()
+                hasStoredSnapshot = true
+                reapplyScroll()
+              } catch (e) { console.warn('[q-b-track] SAQ restore failed', e) }
             } else {
               // SAQ path — SAQ papers use same element names (landing, quizEl, started)
               // with DIFFERENT semantics. Touching them breaks SAQ's own layout/flow.

@@ -17,10 +17,11 @@ import { addNotification } from '../notifications/notification-store'
 const BUCKET_HOST = 'pub-f80975d431f14276b16996ee0ed3ff7c.r2.dev'
 const UPDATE_URL = `https://${BUCKET_HOST}/app-update.json`
 
-const CHECK_INTERVAL_MS = 30 * 60 * 1000
+const CHECK_INTERVAL_MS = 10 * 1000 // only a guard against duplicate checks
+const POLL_WHILE_OPEN_MS = 2 * 60 * 1000
 const REMIND_AFTER_MS = 24 * 60 * 60 * 1000
 const FETCH_TIMEOUT_MS = 15_000
-const START_DELAY_MS = 4_000
+const START_DELAY_MS = 1_500
 
 const KEY_LAST_CHECK = 'clinical-crumbs:app-update:last-check'
 const KEY_DISMISSED = 'clinical-crumbs:app-update:dismissed'
@@ -252,7 +253,14 @@ export function startAppUpdateChecks(): void {
   if (isAdminBuild) return
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return
 
-  window.setTimeout(() => void checkForAppUpdate().catch(() => undefined), START_DELAY_MS)
+  const run = () => void checkForAppUpdate().catch(() => undefined)
+  window.setTimeout(run, START_DELAY_MS)
+  window.setInterval(() => {
+    if (document.visibilityState !== 'hidden') run()
+  }, POLL_WHILE_OPEN_MS)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') run()
+  })
 
   void App.addListener('appStateChange', ({ isActive }) => {
     if (isActive) void checkForAppUpdate().catch(() => undefined)

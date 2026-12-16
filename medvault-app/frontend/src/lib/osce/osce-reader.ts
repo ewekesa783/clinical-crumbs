@@ -11,6 +11,10 @@ import {
   resetOsceStationProgress,
   flushOsceProgress,
 } from './progress'
+import {
+  loadOsceExperienceState,
+  saveOsceExperienceState,
+} from '../sync/progress-sync'
 import { toggleOsceBookmark } from './bookmarks'
 import type {
   OsceCurriculumPackage,
@@ -133,7 +137,11 @@ export class OsceReader {
     }
   }
 
-  async openExperience(packageUuid: string, entry: string): Promise<void> {
+  async openExperience(
+    packageUuid: string,
+    entry: string,
+    resumeCaseId?: string,
+  ): Promise<void> {
     this.destroy(false)
     const generation = ++this.openGeneration
 
@@ -171,8 +179,14 @@ export class OsceReader {
 
       const source = await entryAsset.blob.text()
       if (generation !== this.openGeneration) return
+      this.readExperienceCases(source)
 
-      const html = await this.prepareExperienceHtml(source, entry)
+      let savedStorage = await loadOsceExperienceState(packageUuid)
+      if (generation !== this.openGeneration) return
+      savedStorage = this.withResumedCase(savedStorage, resumeCaseId)
+      this.rememberLastCase(packageUuid, savedStorage)
+
+      const html = await this.prepareExperienceHtml(source, entry, savedStorage)
       if (generation !== this.openGeneration) return
 
       const frame = document.createElement('iframe')
@@ -183,11 +197,10 @@ export class OsceReader {
       frame.setAttribute('sandbox', 'allow-scripts')
       frame.setAttribute('referrerpolicy', 'no-referrer')
       this.experienceFrame = frame
-      frame.addEventListener(
-        'load',
-        () => this.sendExperienceTheme(),
-        { once: true },
-      )
+      this.attachExperienceStorage(frame, packageUuid)
+      // osce-frame-theme: send the theme on EVERY load, not just the first,
+      // so a reloaded frame never falls back to its built-in look.
+      frame.addEventListener('load', () => this.sendExperienceTheme())
       window.addEventListener('clinical-crumbs-theme-change', this.onThemeChange)
       frame.srcdoc = html
 
@@ -335,6 +348,7 @@ export class OsceReader {
   private async prepareExperienceHtml(
     source: string,
     entry: string,
+    storage: Record<string, string> = {},
   ): Promise<string> {
     const parser = new DOMParser()
     const parsed = parser.parseFromString(source, 'text/html')
@@ -463,11 +477,175 @@ export class OsceReader {
     }
     parsed.head.prepend(csp)
 
+    // The frame cannot use the browser's storage, so give it a stand-in that
+    // starts from what was saved last time and reports every change to the app.
+    const bridge = parsed.createElement('script')
+    bridge.textContent = this.experienceStorageBridge(storage)
+    csp.after(bridge)
+
     return '<!doctype html>\n' + parsed.documentElement.outerHTML
   }
 
+  // The interactive practice keeps its own case list and tracks the open case
+  // as an index ("ci", -1 = the case list). These helpers let the dashboard tile
+  // show the exact case last opened and reopen it there.
+  private experienceCases: Array<{ id: string; title: string; system: string }> = []
+
+  private readExperienceCases(source: string): void {
+    this.experienceCases = []
+    try {
+      const match = source.match(/^\s*var DATA = (\{.*\});?\s*$/m)
+      if (!match) return
+      const data = JSON.parse(match[1]) as {
+        cases?: Array<{ id?: unknown; title?: unknown; system?: unknown }>
+      }
+      this.experienceCases = (data.cases ?? []).map((item) => ({
+        id: String(item.id ?? ''),
+        title: String(item.title ?? ''),
+        system: String(item.system ?? ''),
+      }))
+    } catch {
+      this.experienceCases = []
+    }
+  }
+
+  private withResumedCase(
+    storage: Record<string, string>,
+    caseId: string | undefined,
+  ): Record<string, string> {
+    if (!caseId) return storage
+    const index = this.experienceCases.findIndex((item) => item.id === caseId)
+    if (index < 0) return storage
+    try {
+      const raw = storage['osce-typed-trainer-v1']
+      const state = raw
+        ? (JSON.parse(raw) as Record<string, unknown>)
+        : { v: 1, ci: -1, cases: {}, attempts: [] }
+      state.ci = index
+      return { ...storage, 'osce-typed-trainer-v1': JSON.stringify(state) }
+    } catch {
+      return storage
+    }
+  }
+
+  private rememberLastCase(
+    packageUuid: string,
+    storage: Record<string, string>,
+  ): void {
+    try {
+      const raw = storage['osce-typed-trainer-v1']
+      if (!raw) return
+      const state = JSON.parse(raw) as { ci?: unknown }
+      if (typeof state.ci !== 'number' || state.ci < 0) return
+      const item = this.experienceCases[state.ci]
+      if (!item || !item.id) return
+      localStorage.setItem('cc-osce-last-case', JSON.stringify({
+        packageUuid,
+        caseId: item.id,
+        title: item.title,
+        system: item.system,
+        at: new Date().toISOString(),
+      }))
+    } catch {
+      /* the tile falls back to the package name */
+    }
+  }
+
+  private experienceStorageHandler: ((event: MessageEvent) => void) | null = null
+  private experienceWrite: Promise<void> = Promise.resolve()
+  private experienceFlushWaiters = new Map<string, () => void>()
+
+  private experienceStorageBridge(storage: Record<string, string>): string {
+    const initial = JSON.stringify(storage).replace(/</g, '\\u003c')
+    return [
+      '(function () {',
+      '  var data = ' + initial + ';',
+      '  var keys = function () { return Object.keys(data) };',
+      '  var internal = function (k) { return String(k).indexOf("__") === 0 };',
+      '  var send = function () { try { parent.postMessage("CC_OSCE_STORE:" + JSON.stringify(data), "*") } catch (e) {} };',
+      '  var shim = {',
+      '    getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null },',
+      '    setItem: function (k, v) { data[String(k)] = String(v); if (!internal(k)) send() },',
+      '    removeItem: function (k) { delete data[String(k)]; if (!internal(k)) send() },',
+      '    clear: function () { data = {}; send() },',
+      '    key: function (i) { var all = keys(); return i >= 0 && i < all.length ? all[i] : null }',
+      '  };',
+      '  Object.defineProperty(shim, "length", { get: function () { return keys().length } });',
+      '  try { Object.defineProperty(window, "localStorage", { value: shim, configurable: true }) } catch (e) {}',
+      '  window.addEventListener("message", function (event) {',
+      '    if (typeof event.data !== "string" || event.data.indexOf("CC_OSCE_FLUSH:") !== 0) return;',
+      '    try { window.dispatchEvent(new Event("pagehide")) } catch (e) {}',
+      '    parent.postMessage("CC_OSCE_FLUSHED:" + event.data.slice(14), "*");',
+      '  });',
+      '})();',
+    ].join('\n')
+  }
+
+  private attachExperienceStorage(frame: HTMLIFrameElement, packageUuid: string): void {
+    this.detachExperienceStorage()
+    this.experienceStorageHandler = (event: MessageEvent) => {
+      if (event.source !== frame.contentWindow || typeof event.data !== 'string') return
+
+      if (event.data.startsWith('CC_OSCE_STORE:')) {
+        try {
+          const parsed = JSON.parse(event.data.slice('CC_OSCE_STORE:'.length)) as Record<string, unknown>
+          const storage: Record<string, string> = {}
+          for (const [key, value] of Object.entries(parsed)) {
+            if (typeof value === 'string') storage[key] = value
+          }
+          this.rememberLastCase(packageUuid, storage)
+          this.experienceWrite = this.experienceWrite
+            .catch(() => undefined)
+            .then(() => saveOsceExperienceState(packageUuid, storage))
+          void this.experienceWrite.catch((error) => {
+            console.warn('Could not save the OSCE experience.', error)
+          })
+        } catch (error) {
+          console.warn('Could not read the OSCE experience state.', error)
+        }
+        return
+      }
+
+      if (event.data.startsWith('CC_OSCE_FLUSHED:')) {
+        const id = event.data.slice('CC_OSCE_FLUSHED:'.length)
+        const waiter = this.experienceFlushWaiters.get(id)
+        if (waiter) {
+          this.experienceFlushWaiters.delete(id)
+          waiter()
+        }
+      }
+    }
+    window.addEventListener('message', this.experienceStorageHandler)
+  }
+
+  private detachExperienceStorage(): void {
+    if (this.experienceStorageHandler) {
+      window.removeEventListener('message', this.experienceStorageHandler)
+      this.experienceStorageHandler = null
+    }
+  }
+
+  private async flushExperienceStorage(): Promise<void> {
+    const frame = this.experienceFrame
+    if (frame?.contentWindow) {
+      const id = String(Date.now())
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 800)
+        this.experienceFlushWaiters.set(id, () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        frame.contentWindow!.postMessage('CC_OSCE_FLUSH:' + id, '*')
+      })
+    }
+    await this.experienceWrite.catch(() => undefined)
+  }
+
   async flushProgress(): Promise<void> {
-    if (this.experienceMode) return
+    if (this.experienceMode) {
+      await this.flushExperienceStorage()
+      return
+    }
 
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer)
@@ -489,6 +667,7 @@ export class OsceReader {
     window.removeEventListener('clinical-crumbs-theme-change', this.onThemeChange)
     this.experienceFrame = null
     document.getElementById('osce-reader-keepalive')?.remove()
+    this.detachExperienceStorage()
 
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer)

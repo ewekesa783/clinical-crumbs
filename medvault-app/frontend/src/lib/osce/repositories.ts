@@ -139,6 +139,9 @@ export const osceProgressRepository = {
   async save(progress: OsceStationProgress): Promise<void> {
     const database = await databasePromise
     await database.put('osce_progress', progress)
+    void import('../sync/progress-sync')
+      .then((sync) => sync.enqueueOsceProgress(progress.key))
+      .catch(() => undefined)
   },
 
   async delete(key: string): Promise<void> {
@@ -181,11 +184,17 @@ export const osceBookmarkRepository = {
   async save(bookmark: OsceBookmark): Promise<void> {
     const database = await databasePromise
     await database.put('osce_bookmarks', bookmark)
+    void import('../sync/progress-sync')
+      .then((sync) => sync.enqueueOsceBookmark(bookmark))
+      .catch(() => undefined)
   },
 
   async delete(key: string): Promise<void> {
     const database = await databasePromise
     await database.delete('osce_bookmarks', key)
+    void import('../sync/progress-sync')
+      .then((sync) => sync.enqueueOsceBookmarkRemoval(key))
+      .catch(() => undefined)
   },
 
   createKey(

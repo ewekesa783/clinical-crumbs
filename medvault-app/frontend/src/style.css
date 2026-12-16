@@ -6225,15 +6225,23 @@ html:not(.is-android-app) .theme-choice-copy strong {
   min-height: 100dvh;
 }
 
-.app-shell.osce-reader-active .sidebar,
+/* osce-sidebar-kept */
 .app-shell.osce-reader-active .topbar,
 .app-shell.osce-reader-active .android-menu-toggle {
   display: none !important;
 }
 
+/* The phone app keeps its full-screen reader; the PWA keeps its sidebar. */
+.is-android-app .app-shell.osce-reader-active .sidebar {
+  display: none !important;
+}
+
 .app-shell.osce-reader-active .main-area {
-  width: 100%;
   min-height: 100dvh;
+}
+
+.is-android-app .app-shell.osce-reader-active .main-area {
+  width: 100%;
   margin-left: 0;
 }
 
@@ -8889,3 +8897,610 @@ html:not(.is-android-app) .question-bank-html-reader iframe {
   outline-offset: 2px;
 }
 /* ==== end app update pop-up ==== */
+
+/* qotd-theme-follow */
+/* Question of the Day on phones: follow the active theme like the desktop/PWA card.
+   Textbook keeps its own editorial card (rules above). */
+@media (max-width: 1100px) {
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card {
+    padding: 20px 18px;
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--card-shadow, none);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card h3 {
+    color: var(--text);
+    font-family: var(--font-display);
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .card-kicker {
+    color: var(--accent);
+    font-family: var(--font-ui);
+    letter-spacing: .08em;
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-source,
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-hint,
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-empty p {
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-hint,
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-feedback {
+    color: var(--text-secondary) !important;
+    font-family: var(--font-ui);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option {
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-raised);
+    color: var(--text);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option-letter {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-actions button {
+    border-radius: 999px;
+    font-family: var(--font-ui);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-actions [data-dashboard-reveal] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--page);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-actions [data-dashboard-skip] {
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--text);
+  }
+}
+
+/* qotd-theme-follow-2 */
+@media (max-width: 1100px) {
+  /* Statistics panel */
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-dashboard-aside {
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--card-shadow, none);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-dashboard-aside h3 {
+    color: var(--text);
+    font-family: var(--font-display);
+    font-weight: 500;
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-dashboard-aside > .eyebrow,
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-dashboard-heading .eyebrow {
+    color: var(--accent);
+    font-family: var(--font-ui);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-stat {
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--surface-raised);
+    color: var(--text);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-stat span {
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    letter-spacing: .04em;
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-stat strong {
+    color: var(--text);
+    font-family: var(--font-display);
+    font-weight: 500;
+  }
+
+  /* Title area + buttons */
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-dashboard-heading h2 {
+    color: var(--text);
+    font-family: var(--font-display);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-continue-button {
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--page);
+    font-family: var(--font-ui);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-continue-button:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--page);
+    filter: brightness(1.08);
+  }
+
+  /* Selected answer: visible highlight + readable text */
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option.is-selected {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--text);
+  }
+  :root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option.is-selected .question-bank-option-letter {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--page);
+  }
+}
+
+/* Textbook: selected letter was light red on red; use the page colour. */
+:root.is-android-app[data-theme^="textbook"] [data-question-bank-dashboard] .question-bank-option.is-selected .question-bank-option-letter,
+:root[data-theme^="textbook"] [data-question-bank-dashboard] .question-bank-option.is-selected .question-bank-option-letter {
+  border-color: var(--home-accent);
+  background: var(--home-accent);
+  color: #FFFDF8;
+}
+:root.is-android-app[data-theme^="textbook"] [data-question-bank-dashboard] .question-bank-option.is-selected {
+  background: color-mix(in srgb, var(--home-accent) 14%, transparent);
+}
+
+/* avatar-round-fix */
+/* A <button> has built-in side padding, which squeezed the picture into an upright oval. */
+.profile-button {
+  box-sizing: border-box;
+  padding: 0;
+  overflow: hidden;
+}
+.account-avatar,
+.profile-button,
+.account-panel-avatar {
+  overflow: hidden;
+}
+.account-avatar-image,
+.profile-avatar-image,
+.account-panel-avatar-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+/* glass-motion-android */
+:root.is-android-app {
+  --cc-spring: cubic-bezier(.34, 1.4, .64, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root.is-android-app {
+    --cc-spring: linear(0, 0.03, 0.107, 0.213, 0.335, 0.461, 0.584, 0.696, 0.795, 0.878, 0.946, 0.998, 1.036, 1.061, 1.076, 1.083, 1.083, 1.078, 1.07, 1.061, 1.05, 1.04, 1.03, 1.021, 1.013, 1.007, 1.002, 0.998, 0.996, 0.994, 0.993, 0.993, 0.993, 0.994, 0.995, 0.995, 1);
+  }
+}
+
+/* ---- Floating switcher (Home / Recent / Practice) ---- */
+.is-android-app .android-home-switcher {
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), inset 0 0 0 .5px rgba(255, 255, 255, .10), 0 8px 28px rgba(0, 0, 0, .16);
+}
+.is-android-app .android-home-indicator {
+  /* tabs are 2px apart: step = own width + gap (old maths drifted up to 4px) */
+  transform: translateX(calc(var(--active-index) * (100% + 2px)));
+  transition: transform 620ms var(--cc-spring);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--active-nav) 82%, white), var(--active-nav));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), 0 2px 8px rgba(0, 0, 0, .10);
+}
+.is-android-app .android-home-switcher button svg {
+  transition: left 280ms cubic-bezier(.22, 1, .36, 1), scale 520ms var(--cc-spring);
+}
+.is-android-app .android-home-switcher button.is-active svg {
+  scale: 1.14;
+}
+.is-android-app .android-home-switcher button:active svg {
+  scale: .9;
+}
+
+/* ---- Search island ---- */
+.is-android-app .mobile-search-toggle {
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .30), 0 8px 28px rgba(0, 0, 0, .16);
+}
+:root.is-android-app[data-mobile-search-open="true"] .mobile-search-toggle {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--page);
+  scale: 1.08;
+}
+@keyframes cc-pop-in {
+  from { opacity: 0; translate: 0 -10px; scale: .96; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+:root.is-android-app[data-mobile-search-open="true"] .search-container {
+  animation: cc-pop-in 480ms var(--cc-spring) both;
+}
+
+/* ---- Hamburger + drawer that grows out of the button ---- */
+.is-android-app .android-menu-toggle {
+  transition: scale 420ms var(--cc-spring), background-color 160ms ease, border-color 160ms ease;
+}
+.is-android-app .android-menu-toggle[aria-expanded="true"] {
+  scale: 1.1;
+}
+.is-android-app .android-drawer {
+  transform-origin: 36px 34px;
+  transform: scale(.82) translateX(-14%);
+  opacity: 0;
+  border-radius: 0 28px 28px 0;
+  transition: transform 540ms var(--cc-spring), opacity 200ms ease, visibility 0s linear 540ms;
+}
+.is-android-app .android-drawer.is-open {
+  transform: none;
+  opacity: 1;
+  transition: transform 540ms var(--cc-spring), opacity 200ms ease, visibility 0s;
+}
+.is-android-app .android-drawer-backdrop:not([hidden]) {
+  animation: cc-fade-in 240ms ease both;
+}
+@keyframes cc-fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---- Press swell on buttons ---- */
+.is-android-app :is(.question-bank-daily-actions button, .question-bank-continue-button, .android-bookmarks-view-all, .notification-button, .profile-button, .mobile-search-toggle, .primary-button, .secondary-button) {
+  transition: scale 420ms var(--cc-spring), background-color 160ms ease, border-color 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+.is-android-app :is(.question-bank-daily-actions button, .question-bank-continue-button, .android-bookmarks-view-all, .notification-button, .profile-button, .primary-button, .secondary-button, .android-menu-toggle, .mobile-search-toggle):active {
+  scale: .93;
+}
+
+/* ---- Textbook keeps flat hard styling: no glass, sharp drawer. Motion stays. ---- */
+:root[data-theme^="textbook"].is-android-app .android-home-switcher,
+:root[data-theme^="textbook"].is-android-app .mobile-search-toggle {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .16);
+}
+:root[data-theme^="textbook"].is-android-app .android-home-indicator {
+  background: var(--active-nav);
+  box-shadow: none;
+}
+:root[data-theme^="textbook"].is-android-app .android-drawer {
+  border-radius: 0;
+}
+
+/* ---- Low-memory phones: no blur ---- */
+.cc-lite.is-android-app .android-home-switcher,
+.cc-lite.is-android-app .mobile-search-toggle {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-android-app .android-home-indicator,
+  .is-android-app .android-home-switcher button svg,
+  .is-android-app .android-menu-toggle,
+  .is-android-app .android-drawer,
+  .is-android-app .android-drawer.is-open,
+  .is-android-app :is(.question-bank-daily-actions button, .question-bank-continue-button, .android-bookmarks-view-all, .notification-button, .profile-button, .mobile-search-toggle, .primary-button, .secondary-button) {
+    transition: none !important;
+  }
+  :root.is-android-app[data-mobile-search-open="true"] .search-container,
+  .is-android-app .android-drawer-backdrop:not([hidden]) {
+    animation: none !important;
+  }
+}
+
+/* glass-motion-2-android */
+@supports (transition-timing-function: linear(0, 1)) {
+  :root.is-android-app {
+    --cc-spring: linear(0, 0.0053, 0.0201, 0.043, 0.0727, 0.1078, 0.1473, 0.1902, 0.2356, 0.2826, 0.3306, 0.3789, 0.427, 0.4744, 0.5207, 0.5657, 0.6089, 0.6502, 0.6895, 0.7266, 0.7614, 0.7939, 0.8241, 0.852, 0.8775, 0.9008, 0.922, 0.941, 0.9581, 0.9732, 0.9865, 0.9982, 1.0082, 1.0168, 1.0241, 1.0301, 1.035, 1.0388, 1.0417, 1.0438, 1.0451, 1.0458, 1.046, 1.0456, 1.0448, 1.0437, 1.0422, 1.0406, 1.0387, 1.0367, 1.0346, 1.0324, 1.0302, 1.028, 1.0258, 1.0236, 1.0215, 1.0194, 1.0175, 1.0156, 1.0138, 1.0121, 1.0106, 1.0091, 1.0077, 1.0065, 1.0053, 1.0043, 1.0033, 1.0025, 1.0017, 1.0011, 1.0005, 1, 0.9995, 0.9991, 0.9988, 0.9986, 0.9983, 0.9982, 0.9981, 0.998, 0.9979, 0.9979, 0.9979, 0.9979, 0.998, 0.998, 0.9981, 0.9982, 0.9982, 0.9983, 0.9984, 0.9985, 0.9986, 0.9987, 0.9988, 0.9989, 0.999, 0.9991, 1);
+  }
+}
+
+/* ---- Bar: GPU-only motion, no blur under moving parts ---- */
+.is-android-app .android-home-switcher,
+.is-android-app .mobile-search-toggle {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: color-mix(in srgb, var(--surface) 94%, var(--page));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -1px 0 rgba(0, 0, 0, .03), 0 8px 24px rgba(0, 0, 0, .14);
+}
+.is-android-app .android-home-switcher button svg,
+.is-android-app .android-home-switcher button.is-active svg {
+  left: 18px;
+  transition: translate 560ms var(--cc-spring), scale 560ms var(--cc-spring);
+}
+.is-android-app .android-home-switcher button.is-active svg {
+  translate: -8px 0;
+  scale: 1.14;
+}
+
+/* ---- Drawer: keep its layer ready, softer start ---- */
+.is-android-app .android-drawer {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  transform: scale(.9) translateX(-10%);
+}
+.is-android-app .android-drawer.is-open {
+  transform: none;
+}
+
+/* ---- Profile popup: small, rounded, springs out of the avatar ---- */
+.is-android-app .account-overlay {
+  padding: calc(60px + env(safe-area-inset-top)) 14px 24px;
+  background: rgba(10, 15, 20, .26);
+}
+.is-android-app .account-panel {
+  width: min(336px, 100%);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  background: var(--surface);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .35);
+  transform: none;
+  transform-origin: calc(100% - 22px) -31px;
+  scale: .55;
+  opacity: 0;
+  transition: scale 560ms var(--cc-spring), opacity 160ms ease;
+  will-change: scale, opacity;
+}
+.is-android-app .account-overlay.is-open .account-panel {
+  transform: none;
+  scale: 1;
+  opacity: 1;
+}
+.is-android-app .account-panel-heading {
+  margin-bottom: 14px;
+  align-items: center;
+}
+.is-android-app .account-panel-heading h2 {
+  font-size: 21px;
+}
+.is-android-app .account-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-raised, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+.is-android-app .account-panel-body button {
+  border-radius: 14px;
+}
+.is-android-app .account-panel-body input {
+  border-radius: 14px;
+}
+:root[data-theme^="textbook"].is-android-app .account-panel {
+  border-radius: 4px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .2);
+}
+:root[data-theme^="textbook"].is-android-app .account-close {
+  border-radius: 4px;
+}
+:root[data-theme^="textbook"].is-android-app .account-panel-body button,
+:root[data-theme^="textbook"].is-android-app .account-panel-body input {
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-android-app .account-panel,
+  .is-android-app .android-home-switcher button svg {
+    transition: none !important;
+  }
+}
+
+/* glass-motion-3-all */
+:root {
+  --cc-spring: cubic-bezier(.34, 1.4, .64, 1);
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --cc-spring: linear(0, 0.0053, 0.0201, 0.043, 0.0727, 0.1078, 0.1473, 0.1902, 0.2356, 0.2826, 0.3306, 0.3789, 0.427, 0.4744, 0.5207, 0.5657, 0.6089, 0.6502, 0.6895, 0.7266, 0.7614, 0.7939, 0.8241, 0.852, 0.8775, 0.9008, 0.922, 0.941, 0.9581, 0.9732, 0.9865, 0.9982, 1.0082, 1.0168, 1.0241, 1.0301, 1.035, 1.0388, 1.0417, 1.0438, 1.0451, 1.0458, 1.046, 1.0456, 1.0448, 1.0437, 1.0422, 1.0406, 1.0387, 1.0367, 1.0346, 1.0324, 1.0302, 1.028, 1.0258, 1.0236, 1.0215, 1.0194, 1.0175, 1.0156, 1.0138, 1.0121, 1.0106, 1.0091, 1.0077, 1.0065, 1.0053, 1.0043, 1.0033, 1.0025, 1.0017, 1.0011, 1.0005, 1, 0.9995, 0.9991, 0.9988, 0.9986, 0.9983, 0.9982, 0.9981, 0.998, 0.9979, 0.9979, 0.9979, 0.9979, 0.998, 0.998, 0.9981, 0.9982, 0.9982, 0.9983, 0.9984, 0.9985, 0.9986, 0.9987, 0.9988, 0.9989, 0.999, 0.9991, 1);
+  }
+}
+
+/* Old per-class press styles: the press swell module now handles every button. */
+.is-android-app :is(.question-bank-daily-actions button, .question-bank-continue-button, .android-bookmarks-view-all, .notification-button, .profile-button, .primary-button, .secondary-button, .android-menu-toggle, .mobile-search-toggle):active {
+  scale: 1;
+}
+
+/* ---- Selected answer: readable on every screen (phone, tablet, desktop) ---- */
+:root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+:root:not([data-theme^="textbook"]) [data-question-bank-dashboard] .question-bank-daily-card .question-bank-option.is-selected .question-bank-option-letter {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--page);
+}
+:root[data-theme^="textbook"] [data-question-bank-dashboard] .question-bank-option.is-selected {
+  border-color: var(--home-accent);
+  background: color-mix(in srgb, var(--home-accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px var(--home-accent);
+}
+
+/* ---- Profile popup (app and PWA): small, rounded, springs out of the avatar ---- */
+.account-panel {
+  width: min(336px, 100%);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  background: var(--surface);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .18), inset 0 1px 0 rgba(255, 255, 255, .35);
+  transform: none;
+  transform-origin: calc(100% - 24px) -40px;
+  scale: .55;
+  opacity: 0;
+  transition: scale 560ms var(--cc-spring), opacity 160ms ease;
+  will-change: scale, opacity;
+}
+.account-overlay.is-open .account-panel {
+  transform: none;
+  scale: 1;
+  opacity: 1;
+}
+.account-panel-heading {
+  margin-bottom: 14px;
+  align-items: center;
+}
+.account-panel-heading h2 {
+  font-size: 21px;
+}
+.account-close {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-raised, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+.account-panel-body button,
+.account-panel-body input {
+  border-radius: 14px;
+}
+:root[data-theme^="textbook"] .account-panel {
+  border-radius: 4px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .2);
+}
+:root[data-theme^="textbook"] .account-close,
+:root[data-theme^="textbook"] .account-panel-body button,
+:root[data-theme^="textbook"] .account-panel-body input {
+  border-radius: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-panel {
+    transition: none !important;
+  }
+}
+
+/* boot-logo-rounded */
+/* Opening screen (shown after the native splash): app-icon sized, rounded like the launcher icon. */
+.is-android-app .android-brand-opening img {
+  width: 80px;
+  height: 80px;
+  border-radius: 22.5%;
+  object-fit: cover;
+}
+/* Keep the logo on the exact centre (same spot as the native splash icon); tagline sits below it. */
+.is-android-app .android-brand-opening p {
+  position: absolute;
+  top: calc(50% + 40px + 18px);
+  right: 24px;
+  left: 24px;
+}
+
+/* osce-tile-2 */
+/* osce-tile-4 */
+.dashboard-grid-bottom .osce-tile-card {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 300px;
+  min-width: 0;
+  min-height: 220px;
+  padding: 28px;
+  border-radius: 28px;
+}
+:root[data-theme^="textbook"] .dashboard-grid-bottom .osce-tile-card {
+  border-radius: var(--radius-card, 0px);
+}
+@media (max-width: 900px) {
+  .dashboard-grid-bottom .osce-tile-card { flex: 1 1 260px; }
+}
+@media (max-width: 760px) {
+  .dashboard-grid-bottom .osce-tile-card {
+    width: 100%;
+    max-width: none;
+    min-height: 270px;
+    flex: 1 1 auto;
+    padding: 24px;
+  }
+}
+@media (max-width: 600px) {
+  .dashboard-grid-bottom .osce-tile-card { padding: 22px; }
+}
+.dashboard-card.osce-tile-card {
+  background: var(--library-surface, var(--surface));
+  cursor: pointer;
+  text-align: left;
+}
+.osce-tile-card .card-topline,
+.osce-tile-card .card-action {
+  position: relative;
+  z-index: 1;
+}
+.osce-tile-content {
+  position: relative;
+  z-index: 1;
+  max-width: 68%;
+}
+.osce-tile-card h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.osce-tile-bar {
+  height: 6px;
+  max-width: 220px;
+  margin-top: 14px;
+  border-radius: 99px;
+  background: var(--border);
+  overflow: hidden;
+}
+.osce-tile-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--home-accent, var(--accent));
+}
+.osce-tile-decoration {
+  position: absolute;
+  right: 14px;
+  bottom: 10px;
+  z-index: 0;
+  width: 38%;
+  max-width: 150px;
+  height: auto;
+  opacity: 0.9;
+  pointer-events: none;
+}
+.osce-tile-card:hover .card-action span { transform: translateX(4px); }
+.osce-tile-card:focus-visible {
+  outline: 2px solid var(--home-accent, var(--accent));
+  outline-offset: 2px;
+}
+:root[data-theme^="textbook"] .osce-tile-bar,
+:root[data-theme^="textbook"] .osce-tile-bar i { border-radius: 0; }
+:root[data-theme^="textbook"] .osce-tile-decoration rect { rx: 0; }
+@media (max-width: 760px) {
+  .osce-tile-content { max-width: 62%; }
+}
+
+/* osce-tile-5 */
+.osce-tile-button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--home-accent, var(--accent));
+  color: var(--page);
+  font-size: 12px;
+  font-weight: 700;
+}
+.osce-tile-card:hover .osce-tile-button { filter: brightness(1.06); }
+:root[data-theme^="textbook"] .osce-tile-button {
+  border-radius: 0;
+  color: #FFFDF8;
+}

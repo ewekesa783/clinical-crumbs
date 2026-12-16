@@ -324,6 +324,8 @@ export async function resetOsceStationProgress(
   const empty = createEmptyOsceProgress(options)
 
   await enqueueOperation(empty.key, async () => {
+    const previous = await osceProgressRepository.get(empty.key)
+    empty.resetRevision = (previous?.resetRevision ?? 0) + 1
     await osceProgressRepository.save(empty)
   })
 

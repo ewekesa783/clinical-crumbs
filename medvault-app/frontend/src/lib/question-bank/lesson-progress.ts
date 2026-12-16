@@ -1,4 +1,5 @@
 import { databasePromise } from '../sync/database'
+import { enqueueQbProgress } from '../sync/progress-sync'
 
 const STORE_NAME = 'question_bank_progress'
 
@@ -97,6 +98,7 @@ async function writeProgress(
     resetRevision: existing.resetRevision,
   })
   await transaction.done
+  enqueueQbProgress(sessionUuid)
 }
 
 export function getLessonProgress(
@@ -132,6 +134,7 @@ export function resetLessonProgress(
 
     await store.put({ sessionUuid, ...reset })
     await transaction.done
+    enqueueQbProgress(sessionUuid, true)
     return reset
   })
 }

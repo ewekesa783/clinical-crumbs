@@ -1,3 +1,4 @@
+import { installPressSwell } from './lib/ui/press-swell'
 import './style.css'
 import { isAdminBuild } from './lib/admin/admin-mode'
 import { applyAppFontScale } from './lib/app-font-scale'
@@ -31,6 +32,7 @@ import { QuestionBankReader } from './lib/question-bank/question-bank-reader'
 import { OscePage } from './lib/osce/osce-page'
 import { oscePackageRepository } from './lib/osce/repositories'
 import { OsceReader } from './lib/osce/osce-reader'
+import { installOsceDashboardTile } from './lib/osce/dashboard-tile'
 import { getQuestionBankDashboardStats } from './lib/question-bank/dashboard-stats'
 import {
   getAllLessonProgress,
@@ -98,6 +100,14 @@ if (!app) {
 }
 
 applyAppFontScale(getReadingPreferences().fontScale)
+// Low-memory phones: keep the springs, drop the blur (see glass-motion CSS).
+if ((navigator as Navigator & { deviceMemory?: number }).deviceMemory !== undefined
+  && (navigator as Navigator & { deviceMemory?: number }).deviceMemory! <= 3) {
+  document.documentElement.classList.add('cc-lite')
+}
+
+installPressSwell()
+if (!isAndroidApp) installOsceDashboardTile()
 
 app.innerHTML = `
   <div class="app-shell">
@@ -317,51 +327,17 @@ app.innerHTML = `
         </section>
 
         <section class="dashboard-grid dashboard-grid-bottom" aria-label="Explore and continue studying">
-          <article class="dashboard-card library-card">
+          <article class="dashboard-card osce-tile-card" data-osce-dashboard-tile role="button" tabindex="0" aria-label="Open OSCE practice">
             <div class="card-topline">
-              <span class="card-kicker">EXPLORE YOUR RESOURCES</span>
-              <span class="card-symbol">▤</span>
+              <span class="card-kicker">OSCE PRACTICE</span>
+              <span class="card-symbol">↗</span>
             </div>
-            <div class="standard-card-content library-card-content">
-              <h2>Browse library</h2>
-              <p>Explore subjects, specialties and topics.</p>
+            <div class="standard-card-content osce-tile-content">
+              <h2>OSCE practice</h2>
+              <p>Pick a case to begin.</p>
             </div>
-            <svg class="library-illustration" viewBox="0 0 240 190" fill="none" aria-hidden="true">
-              <ellipse cx="125" cy="169" rx="100" ry="9" fill="currentColor" opacity=".08"/>
-              <g transform="translate(23 24) rotate(-8 35 75)">
-                <rect x="5" y="17" width="45" height="132" rx="5" fill="#A86F48"/>
-                <rect x="11" y="24" width="33" height="118" rx="2" fill="#D6A477"/>
-                <path d="M17 42H38M17 48H35" stroke="#F2D9B9" stroke-width="2" stroke-linecap="round"/>
-                <path d="M27 76L33 88L27 100L21 88L27 76Z" fill="#F2D9B9" opacity=".9"/>
-                <path d="M17 127H38" stroke="#F2D9B9" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <g transform="translate(77 7) rotate(3 30 80)">
-                <rect x="4" y="10" width="49" height="145" rx="5" fill="#526C70"/>
-                <rect x="10" y="17" width="37" height="131" rx="2" fill="#8DA7A0"/>
-                <path d="M17 37H40M17 43H37" stroke="#EADCC8" stroke-width="2" stroke-linecap="round"/>
-                <circle cx="28.5" cy="84" r="12" stroke="#EADCC8" stroke-width="2"/>
-                <path d="M28.5 76V92M20.5 84H36.5" stroke="#EADCC8" stroke-width="1.5"/>
-                <path d="M17 132H40" stroke="#EADCC8" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <g transform="translate(132 20) rotate(8 30 70)">
-                <rect x="4" y="13" width="48" height="133" rx="5" fill="#C18A45"/>
-                <rect x="10" y="20" width="36" height="119" rx="2" fill="#E2BC78"/>
-                <path d="M17 40H39M17 46H36" stroke="#704F30" stroke-width="2" stroke-linecap="round" opacity=".8"/>
-                <path d="M28 72C21 72 18 80 28 93C38 80 35 72 28 72Z" fill="#704F30" opacity=".75"/>
-                <path d="M17 124H39" stroke="#704F30" stroke-width="2" stroke-linecap="round" opacity=".8"/>
-              </g>
-              <g transform="translate(180 48) rotate(13 20 55)">
-                <rect x="3" y="8" width="37" height="105" rx="4" fill="#8B6674"/>
-                <rect x="8" y="14" width="27" height="93" rx="2" fill="#C69BA6"/>
-                <path d="M14 34H29M14 40H27M14 89H29" stroke="#F1DFD9" stroke-width="2" stroke-linecap="round"/>
-              </g>
-              <path d="M32 22L37 11M195 24L202 14M212 92L223 88" stroke="#B88B54" stroke-width="2" stroke-linecap="round"/>
-              <circle cx="34" cy="8" r="3" fill="#B88B54"/>
-              <circle cx="207" cy="12" r="2.5" fill="#B88B54"/>
-            </svg>
-            <button class="card-action" type="button">
-              Open library <span>→</span>
-            </button>
+            <span class="card-action">Open OSCE <span>→</span></span>
+            <svg class="osce-tile-decoration" viewBox="0 0 120 120" aria-hidden="true" fill="none"><rect x="24" y="18" width="72" height="92" rx="9" fill="var(--surface)" stroke="var(--home-accent, var(--accent))" stroke-width="2.5"/><rect x="44" y="9" width="32" height="17" rx="5" fill="var(--home-accent, var(--accent))"/><path d="M38 50l5 5 9-11M38 72l5 5 9-11" stroke="var(--home-accent, var(--accent))" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 52h22M62 74h22M38 94h46" stroke="var(--border-strong, var(--border))" stroke-width="3" stroke-linecap="round"/></svg>
           </article>
 
           <article class="dashboard-card studying-card">
@@ -645,12 +621,21 @@ if (dashboardContent) {
     }
   }
 
-  function switchAndroidHomePanel(panelId: string): void {
+  function switchAndroidHomePanel(panelId: string, defer = false): void {
     if (!isAndroidApp || !dashboardContent) return
 
-    dashboardContent.querySelectorAll<HTMLElement>('[data-android-home-view]').forEach(panel => {
-      panel.hidden = panel.dataset.androidHomeView !== panelId
-    })
+    // The pill starts moving this frame; the heavy page swap lands two frames later.
+    const swapPanelsHost = dashboardContent
+    const swapPanels = () => {
+      swapPanelsHost.querySelectorAll<HTMLElement>('[data-android-home-view]').forEach(panel => {
+        panel.hidden = panel.dataset.androidHomeView !== panelId
+      })
+    }
+    if (defer) {
+      requestAnimationFrame(() => requestAnimationFrame(swapPanels))
+    } else {
+      swapPanels()
+    }
 
     const buttons = [...dashboardContent.querySelectorAll<HTMLButtonElement>('[data-android-home-panel]')]
     buttons.forEach(button => {
@@ -1463,7 +1448,86 @@ dashboardContent.addEventListener('question-bank-open-session', async (event: Ev
   void questionBankReader.open(detail.uuid)
 })
 
-dashboardContent.addEventListener('osce-open-station', (event: Event) => {
+// Opens the OSCE reader under the OSCE page, wherever the request came from
+// (e.g. the dashboard tile). Returns false when an already-open reader was
+// brought back instead, so no second reader is created.
+// Moves a node without reloading iframes inside it (Element.moveBefore keeps a
+// frame's page, theme and progress alive); older browsers fall back to append.
+function moveKeepingFrameState(parent: Element, node: Node): void {
+  const mover = (parent as unknown as {
+    moveBefore?: (node: Node, child: Node | null) => void
+  }).moveBefore
+  if (typeof mover === 'function') {
+    try {
+      mover.call(parent, node, null)
+      return
+    } catch {
+      /* fall through to a normal move */
+    }
+  }
+  parent.append(node)
+}
+
+let osceReaderOrigin: string | null = null
+
+const mountOsceReader = async (forceFresh = false): Promise<boolean> => {
+  const currentPage =
+    document.querySelector<HTMLAnchorElement>('.nav-item[data-page].active')
+      ?.dataset.page ?? 'home'
+
+  if (currentPage !== 'osce') {
+    const parked = document.getElementById('osce-reader-keepalive')
+    if (osceReader && parked && !forceFresh) {
+      await navigateTo('osce')
+      return false
+    }
+    if (osceReader && parked && forceFresh) {
+      try {
+        await osceReader.flushProgress()
+      } catch {
+        /* progress is saved on every change already */
+      }
+      parked.remove()
+    }
+
+    osceReader?.destroy()
+    osceReader = null
+    osceView = null
+    osceReaderView = null
+    osceReaderOrigin = currentPage
+    await navigateTo('osce')
+    oscePage?.destroy()
+    oscePage = null
+  } else {
+    osceReaderOrigin = null
+    osceReader?.destroy()
+    osceView = document.createDocumentFragment()
+    while (dashboardContent.firstChild) {
+      osceView.append(dashboardContent.firstChild)
+    }
+  }
+
+  document.querySelector('.app-shell')?.classList.add('osce-reader-active')
+
+  osceReader = new OsceReader(dashboardContent, () => {
+    osceReader?.destroy()
+    osceReader = null
+    document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
+
+    if (osceView) {
+      dashboardContent.replaceChildren(osceView)
+      osceView = null
+    } else if (osceReaderOrigin) {
+      const origin = osceReaderOrigin
+      osceReaderOrigin = null
+      void navigateTo(origin)
+    }
+  })
+
+  return true
+}
+
+dashboardContent.addEventListener('osce-open-station', async (event: Event) => {
   const detail = (event as CustomEvent<{
     packageUuid: string
     sectionId: string
@@ -1472,60 +1536,29 @@ dashboardContent.addEventListener('osce-open-station', (event: Event) => {
 
   if (!detail?.packageUuid || !detail.sectionId || !detail.stationId) return
 
-  osceReader?.destroy()
-  osceView = document.createDocumentFragment()
-  while (dashboardContent.firstChild) {
-    osceView.append(dashboardContent.firstChild)
-  }
+  if (!(await mountOsceReader())) return
 
-  document.querySelector('.app-shell')?.classList.add('osce-reader-active')
 
-  osceReader = new OsceReader(dashboardContent, () => {
-    osceReader?.destroy()
-    osceReader = null
-    document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
-
-    if (osceView) {
-      dashboardContent.replaceChildren(osceView)
-      osceView = null
-    }
-  })
-
-  void osceReader.open(
+  void osceReader?.open(
     detail.packageUuid,
     detail.sectionId,
     detail.stationId,
   )
 })
 
-dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
+dashboardContent.addEventListener('osce-open-experience', async (event: Event) => {
   const detail = (event as CustomEvent<{
     packageUuid: string
     entry: string
+    caseId?: string
   }>).detail
 
   if (!detail?.packageUuid || !detail.entry) return
 
-  osceReader?.destroy()
-  osceView = document.createDocumentFragment()
-  while (dashboardContent.firstChild) {
-    osceView.append(dashboardContent.firstChild)
-  }
+  if (!(await mountOsceReader(Boolean(detail.caseId)))) return
 
-  document.querySelector('.app-shell')?.classList.add('osce-reader-active')
 
-  osceReader = new OsceReader(dashboardContent, () => {
-    osceReader?.destroy()
-    osceReader = null
-    document.querySelector('.app-shell')?.classList.remove('osce-reader-active')
-
-    if (osceView) {
-      dashboardContent.replaceChildren(osceView)
-      osceView = null
-    }
-  })
-
-  void osceReader.openExperience(detail.packageUuid, detail.entry)
+  void osceReader?.openExperience(detail.packageUuid, detail.entry, detail.caseId)
 })
 
   function renderSettingsPage() {
@@ -1860,10 +1893,10 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
       const keepalive = document.createElement('div')
       keepalive.id = 'osce-reader-keepalive'
       keepalive.style.display = 'none'
-      while (dashboardContent.firstChild) {
-        keepalive.append(dashboardContent.firstChild)
-      }
       document.body.append(keepalive)
+      while (dashboardContent.firstChild) {
+        moveKeepingFrameState(keepalive, dashboardContent.firstChild)
+      }
       osceReaderView = null
     } else if (currentPage === 'osce' && page !== 'osce') {
       osceView = document.createDocumentFragment()
@@ -1922,9 +1955,9 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
     } else if (page === 'osce') {
       const preserved = document.getElementById('osce-reader-keepalive')
       if (preserved) {
-        while (preserved.firstChild) {
-          dashboardContent.append(preserved.firstChild)
-        }
+        const parked = Array.from(preserved.childNodes)
+        dashboardContent.replaceChildren()
+        for (const node of parked) moveKeepingFrameState(dashboardContent, node)
         preserved.remove()
         document.querySelector('.app-shell')?.classList.add('osce-reader-active')
       } else if (osceReaderView) {
@@ -2354,7 +2387,7 @@ dashboardContent.addEventListener('osce-open-experience', (event: Event) => {
       const panelButton = event.target.closest<HTMLButtonElement>('[data-android-home-panel]')
       if (panelButton) {
         const panelId = panelButton.dataset.androidHomePanel
-        if (panelId) switchAndroidHomePanel(panelId)
+        if (panelId) switchAndroidHomePanel(panelId, true)
         return
       }
 
@@ -2740,7 +2773,7 @@ function accountAvatarMarkup(name: string, imageClass: string): string {
       ? candidate
       : ''
 
-  if (isAndroidApp && photoUrl) {
+  if (photoUrl) {
     return `<img class="${imageClass}" src="${safeText(photoUrl)}" alt="" data-avatar-fallback="${safeText(name.charAt(0).toUpperCase() || '?')}" referrerpolicy="no-referrer" />`
   }
 

@@ -1,6 +1,15 @@
 import { PUBLISHED_TAXONOMY_UUIDS } from './published-taxonomy'
 import { isHighlightPayload, payloadToHighlight } from './highlight-sync'
 import { isHistoryPayload, mergeRemoteHistory } from './reading-history-sync'
+import {
+  entityIdFor,
+  isProgressEntityType,
+  isProgressPayload,
+  mergeIncomingProgress,
+  progressFeatureKey,
+  progressStoreName,
+} from './progress-sync'
+import { deviceIdentityRepository } from './device-identity'
 import { databasePromise } from './database'
 import {
   SUPPORTED_ENTITY_TYPES,
@@ -98,6 +107,7 @@ function isValidPayload(
 
   if (entityType === 'highlight') return isHighlightPayload(payload)
   if (entityType === 'reading_history') return isHistoryPayload(payload)
+  if (isProgressEntityType(entityType)) return isProgressPayload(entityType, payload)
 
   if (entityType === 'personal_note') {
     return (
@@ -466,6 +476,10 @@ export class IndexedDbLocalSyncDataSource {
           history: 5,
           highlight: 6,
           reading_history: 7,
+          qb_progress: 8,
+          osce_progress: 9,
+          osce_bookmark: 10,
+          osce_experience: 11,
         }
 
         const orderDifference =
@@ -519,9 +533,25 @@ export class IndexedDbLocalSyncDataSource {
       ignored: 0,
     }
 
+    // A merged progress record that holds something new is uploaded from this
+    // device, so its id has to be known before the transaction opens.
+    const ownDeviceUuid = remoteRecords.some((item) => isProgressEntityType(item.entityType))
+      ? (await deviceIdentityRepository.getOrCreate()).deviceId
+      : ''
+
     const database = await databasePromise
     const transaction = database.transaction(
-      [RECORDS, TOMBSTONES, 'taxonomy_nodes', 'highlights', 'reading_history'],
+      [
+        RECORDS,
+        TOMBSTONES,
+        'taxonomy_nodes',
+        'highlights',
+        'reading_history',
+        'question_bank_progress',
+        'osce_progress',
+        'osce_bookmarks',
+        'library_meta',
+      ],
       'readwrite',
     )
     const recordsStore = transaction.objectStore(RECORDS)
@@ -634,6 +664,15 @@ export class IndexedDbLocalSyncDataSource {
           await historyStore.delete(remote.entityUuid)
         }
 
+        if (remote.entityType === 'osce_bookmark') {
+          const bookmarkStore = transaction.objectStore('osce_bookmarks')
+          for (const bookmarkKey of (await bookmarkStore.getAllKeys()) as string[]) {
+            if (entityIdFor(bookmarkKey) === remote.entityUuid) {
+              await bookmarkStore.delete(bookmarkKey)
+            }
+          }
+        }
+
         result.applied++
         continue
       }
@@ -680,6 +719,51 @@ export class IndexedDbLocalSyncDataSource {
 
         await tombstonesStore.delete(key)
         localTombstones.delete(key)
+      }
+
+      // Study progress is merged with what this device already has, so work
+      // done on two devices is combined instead of one copy replacing the other.
+      if (isProgressEntityType(remote.entityType)) {
+        if (local && (local.serverVersion ?? 0) >= remote.serverVersion) {
+          result.unchanged++
+          continue
+        }
+
+        const featureStore = transaction.objectStore(progressStoreName(remote.entityType))
+        const existingValue = await featureStore.get(
+          progressFeatureKey(remote.entityType, remote.payload),
+        )
+        const merged = mergeIncomingProgress(
+          remote.entityType,
+          remote.payload,
+          existingValue,
+        )
+        if (merged.write) await featureStore.put(merged.write)
+
+        const progressRecord: LocalSyncRecord = {
+          key,
+          entityType: remote.entityType,
+          entityUuid: remote.entityUuid,
+          payload: merged.payload,
+          deviceUuid: merged.needsUpload ? ownDeviceUuid : remote.deviceUuid,
+          clientRevision: merged.needsUpload
+            ? Math.max(local?.clientRevision ?? 0, remote.clientRevision) + 1
+            : remote.clientRevision,
+          serverVersion: remote.serverVersion,
+          remoteId: remote.id,
+          isDirty: merged.needsUpload,
+          isDeleted: false,
+          lastModifiedLocal: merged.needsUpload
+            ? new Date().toISOString()
+            : remote.updatedAt,
+          lastSyncedAt: new Date().toISOString(),
+        }
+        await recordsStore.put(progressRecord)
+        localRecords.set(key, progressRecord)
+
+        if (merged.write) result.applied++
+        else result.unchanged++
+        continue
       }
 
       if (local) {

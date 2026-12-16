@@ -234,6 +234,7 @@ export interface OsceStationProgress {
   lastOpenedAt: string
   completedAt: string | null
   attempts: number
+  resetRevision?: number
 }
 
 export interface OsceBookmark {

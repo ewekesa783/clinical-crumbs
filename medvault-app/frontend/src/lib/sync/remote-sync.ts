@@ -9,6 +9,10 @@ export const SUPPORTED_ENTITY_TYPES = [
   'personal_note',
   'highlight',
   'reading_history',
+  'qb_progress',
+  'osce_progress',
+  'osce_bookmark',
+  'osce_experience',
 ] as const
 
 export type SyncEntityType = (typeof SUPPORTED_ENTITY_TYPES)[number]

@@ -2,6 +2,7 @@ import { databasePromise } from './database'
 import { registerCurrentDevice } from './device-registration'
 import { backfillHighlights } from './highlight-sync'
 import { backfillReadingHistory } from './reading-history-sync'
+import { backfillProgress } from './progress-sync'
 import { localSync } from './local-sync'
 import { syncRemote, type RemoteSyncWrite } from './remote-sync'
 
@@ -23,6 +24,7 @@ const OWNER_KEY = 'clinical-crumbs:sync:owner'
 const NO_BACKFILL_KEY = 'clinical-crumbs:sync:no-backfill'
 const BACKFILL_DONE_KEY = 'clinical-crumbs:sync:backfill-highlights-done'
 const BACKFILL_HISTORY_KEY = 'clinical-crumbs:sync:backfill-history-done'
+const BACKFILL_PROGRESS_KEY = 'clinical-crumbs:sync:backfill-progress-done'
 const STATUS_KEY = 'clinical-crumbs:sync:status'
 const cursorKey = (userId: string) => `clinical-crumbs:sync:cursor:${userId}`
 
@@ -173,6 +175,15 @@ export class SyncCoordinator {
           writeStore(BACKFILL_HISTORY_KEY, '1')
         } catch (error) {
           errors.push(`reading history backfill: ${describe(error)}`)
+        }
+      }
+
+      if (!readStore(NO_BACKFILL_KEY) && !readStore(BACKFILL_PROGRESS_KEY)) {
+        try {
+          await backfillProgress()
+          writeStore(BACKFILL_PROGRESS_KEY, '1')
+        } catch (error) {
+          errors.push(`progress backfill: ${describe(error)}`)
         }
       }
 

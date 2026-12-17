@@ -33,6 +33,13 @@ import { OscePage } from './lib/osce/osce-page'
 import { oscePackageRepository } from './lib/osce/repositories'
 import { OsceReader } from './lib/osce/osce-reader'
 import { installOsceDashboardTile } from './lib/osce/dashboard-tile'
+import { installAdminInboxBadge, renderAdminInbox } from './lib/admin/admin-inbox'
+import {
+  installFeedbackSync,
+  mountFeedbackSection,
+  renderRequestNotePage,
+  setRequestPrefill,
+} from './lib/feedback/feedback'
 import { getQuestionBankDashboardStats } from './lib/question-bank/dashboard-stats'
 import {
   getAllLessonProgress,
@@ -108,6 +115,8 @@ if ((navigator as Navigator & { deviceMemory?: number }).deviceMemory !== undefi
 
 installPressSwell()
 if (!isAndroidApp) installOsceDashboardTile()
+if (!isAdminBuild) installFeedbackSync()
+if (isAdminBuild) installAdminInboxBadge()
 
 app.innerHTML = `
   <div class="app-shell">
@@ -125,6 +134,7 @@ app.innerHTML = `
         <a class="nav-item" href="#" data-page="osce"><span class="nav-icon">✓</span><span>OSCE</span></a>
       </nav>
       <nav class="android-drawer-nav android-drawer-preferences" aria-label="Preferences">
+        ${isAdminBuild ? '<a class="nav-item" href="#" data-page="admin-inbox"><span class="nav-icon">✉</span><span>Inbox</span></a>' : '<a class="nav-item" href="#" data-page="request-note"><span class="nav-icon">✎</span><span>Request a note</span></a>'}
         <a class="nav-item" href="#" data-page="settings"><span class="nav-icon">⚙</span><span>Settings</span></a>
       </nav>
       <div class="android-drawer-version">v${__APP_VERSION__}</div>
@@ -171,6 +181,9 @@ app.innerHTML = `
       </div>
 
       <div class="sidebar-section sidebar-bottom">
+        ${isAdminBuild ? '' : `<nav class="primary-nav" aria-label="Requests">
+          <a class="nav-item" href="#" data-page="request-note"><span class="nav-icon">✎</span><span>Request a note</span></a>
+        </nav>`}
         <span class="sidebar-label">PREFERENCES</span>
         <nav class="primary-nav" aria-label="Preferences">
           <a class="nav-item" href="#" data-page="settings">
@@ -752,6 +765,16 @@ if (dashboardContent) {
       title: 'Settings.',
       subtitle: 'Make Clinical Crumbs work the way you prefer.',
       message: 'Your application preferences will appear here.',
+    },
+    'admin-inbox': {
+      title: 'Inbox.',
+      subtitle: 'Anonymous feedback and note requests.',
+      message: 'Loading…',
+    },
+    'request-note': {
+      title: 'Request a note.',
+      subtitle: 'Tell us what you would like a note on.',
+      message: 'Your requests will appear here.',
     },
   }
 
@@ -1692,6 +1715,7 @@ dashboardContent.addEventListener('osce-open-experience', async (event: Event) =
       </section>`}
     `
 
+    if (!isAdminBuild) mountFeedbackSection(dashboardContent)
     const readingPreferences = getReadingPreferences()
     const fontScaleInput = dashboardContent.querySelector<HTMLInputElement>(
       '[data-reading-font-scale]',
@@ -1972,6 +1996,10 @@ dashboardContent.addEventListener('osce-open-experience', async (event: Event) =
         oscePage = new OscePage(dashboardContent)
         void oscePage.render()
       }
+    } else if (page === 'admin-inbox') {
+      void renderAdminInbox(dashboardContent)
+    } else if (page === 'request-note') {
+      renderRequestNotePage(dashboardContent)
     } else if (page === 'settings') {
       renderSettingsPage()
     } else if (selectedPage) {
@@ -2227,7 +2255,10 @@ dashboardContent.addEventListener('osce-open-experience', async (event: Event) =
       if (searchInput.value.trim() !== query.trim()) return
 
       if (!results.length) {
-        searchResults.innerHTML = '<p class="search-message">No matching notes or learning materials found.</p>'
+        searchResults.innerHTML = isAdminBuild
+          ? '<p class="search-message">No matching notes or learning materials found.</p>'
+          : `<p class="search-message">No matching notes or learning materials found.</p>
+             <button class="search-request-button" type="button" data-request-from-search="${safeText(query.trim())}">Request this note</button>`
         return
       }
 
@@ -2255,6 +2286,15 @@ dashboardContent.addEventListener('osce-open-experience', async (event: Event) =
       )}</p>`
     }
   }
+
+  searchResults?.addEventListener('click', event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-request-from-search]')
+    if (!button) return
+    setRequestPrefill(button.dataset.requestFromSearch ?? '')
+    if (searchInput) searchInput.value = ''
+    closeSearchResults()
+    void navigateTo('request-note')
+  })
 
   searchInput?.addEventListener('input', () => {
     if (searchDebounce) clearTimeout(searchDebounce)
@@ -3184,3 +3224,5 @@ if (isSupabaseConfigured) {
       })
   }
 }
+
+void setRequestPrefill
